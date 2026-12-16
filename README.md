@@ -51,6 +51,8 @@ This is a preview for macOS 27. The code uses two undocumented preference format
 
 Notch detection estimates room using the chosen position and an allowance per icon. macOS controls final layout. Wide items, multiple displays and changes to the active screen can affect placement. If space looks tight, the ID tooltip suggests moving ID closer to the clock. The estimate does not reduce your chosen limit.
 
+Every two seconds, IconDrawer checks whether macOS has re-enabled a selected icon that should be hidden. It hides that icon again and leaves timed and paused reveals alone. This checks the saved setting only. If macOS draws an icon while reporting it as hidden, the check cannot detect it. Remove an app from the drawer before enabling it permanently in System Settings.
+
 After a temporary app-list read failure, the app keeps its recovery list and retries every 30 seconds. If access is lost, reopen the ID icon to choose the file again. Quit normally to restore the visibility of items IconDrawer hid. If a crash or system update leaves an icon hidden, use **System Settings → Menu Bar → Allow in the Menu Bar**. Command-drag an icon to change its saved position.
 
 To remove IconDrawer, disable Open at Login, then choose **IconDrawer → Restore Icons and Reset Drawer → Reset and Quit** and move the app to Trash. See [privacy details](PRIVACY.md) for what persists.

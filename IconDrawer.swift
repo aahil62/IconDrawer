@@ -394,6 +394,13 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             pickLayout()
             return
         }
+        if visibilityTimer == nil {
+            let timer = Timer(timeInterval: 2, target: self, selector: #selector(checkVisibility),
+                              userInfo: nil, repeats: true)
+            timer.tolerance = 0.3
+            visibilityTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
         recover()
         guard retry == nil else { return }
         if selected.isEmpty { editApps() }
@@ -422,6 +429,16 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     }
 
     private var retry: Task<Void, Never>?
+
+    private var visibilityTimer: Timer?
+
+    @objc private func checkVisibility() {
+        guard retry == nil, !picking, hasAccess, hasLayoutAccess, !selected.isEmpty else { return }
+        let expectedHidden = selected.subtracting(reveals.map(\.id))
+        guard !expectedHidden.isEmpty else { return }
+        guard let list = try? AppList(store.read()) else { recover(); return }
+        if expectedHidden.contains(where: { list.visible($0) }) { recover() }
+    }
 
     @objc func recover() {
         retry?.cancel()
@@ -957,6 +974,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
 
     @objc func quit() { NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        visibilityTimer?.invalidate()
         retry?.cancel()
         cancelReveals(except: [])
         if hasAccess && !hidden.isEmpty { _ = applyHidden([]) }
