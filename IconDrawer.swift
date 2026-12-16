@@ -189,7 +189,7 @@ struct AppPicker: View {
 }
 
 @MainActor
-final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate {
+final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMenuDelegate {
     let store: Store
     let prefs: UserDefaults
     let layout: MenuLayout
@@ -219,12 +219,31 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     }
     private var reveals: [Reveal] = []
 
+    static func menuBarIcon() -> NSImage {
+        let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: NSRect(x: 1, y: 1, width: 3, height: 14),
+                         xRadius: 0.75, yRadius: 0.75).fill()
+            let curve = NSBezierPath()
+            curve.move(to: NSPoint(x: 6, y: 13.5))
+            curve.appendArc(withCenter: NSPoint(x: 8, y: 8), radius: 5.5,
+                            startAngle: 90, endAngle: -90, clockwise: true)
+            curve.line(to: NSPoint(x: 6, y: 2.5))
+            curve.lineWidth = 3
+            curve.stroke()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Open IconDrawer"
+        return image
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         item.autosaveName = "Drawer"
         picker.title = "IconDrawer"
         picker.isReleasedWhenClosed = false
         picker.level = .floating
-        item.button?.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Open IconDrawer")
+        item.button?.image = Self.menuBarIcon()
         item.button?.toolTip = "IconDrawer · Right-click to edit apps"
         item.button?.target = self
         item.button?.action = #selector(click)
@@ -276,7 +295,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         let guide = NSAlert()
         guide.messageText = "Choose what stays in your menu bar"
         guide.informativeText = """
-        Hide selected app icons, then use the arrow to bring one back for ten seconds.
+        Hide selected app icons, then use the ID icon to bring one back for ten seconds.
 
         Choose the Control Center preferences file to let IconDrawer read the app list and change icon visibility. The file can contain other settings. Your choices stay on this Mac.
 
@@ -358,10 +377,10 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
 
     @objc func forgetAccess() {
         let confirm = NSAlert()
-        confirm.messageText = "Restore icons and forget file access?"
-        confirm.informativeText = "IconDrawer will clear the app list and saved file references, then quit. Saved positions and Open at Login stay unchanged."
+        confirm.messageText = "Restore icons and reset the drawer?"
+        confirm.informativeText = "Your hidden icons will reappear. IconDrawer will clear your app list, order and saved file permissions, then quit. You’ll need to choose the file again next time. Icon positions and Open at Login won’t change."
         confirm.addButton(withTitle: "Cancel")
-        confirm.addButton(withTitle: "Restore and Quit")
+        confirm.addButton(withTitle: "Reset and Quit")
         guard confirm.runModal() == .alertSecondButtonReturn else { return }
         guard hidden.isEmpty || applyHidden([]) else { return }
         cancelReveals(except: [])
@@ -380,7 +399,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             return
         }
         guard requestFile(layout.file, key: "layoutBookmark",
-                          message: "Optional: choose com.apple.MenuBar.plist to save icon positions beside the arrow. macOS keeps these positions after quitting.") else { return }
+                          message: "Choose com.apple.MenuBar.plist to place revealed icons just left of the ID icon. macOS keeps these positions after you quit.") else { return }
         if layout.read() == nil {
             prefs.removeObject(forKey: "layoutBookmark")
             alert("No saved layout found. Command-drag an icon in the menu bar, then try again. Standard placement is still available.")
@@ -391,7 +410,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         guard requestFile(store.file, key: "bookmark",
                           message: "Choose group.com.apple.controlcenter.plist so IconDrawer can switch selected icons on and off.") else { return }
         guard (try? AppList(store.read())) != nil else {
-            alert("Couldn’t read a compatible app list. Use the arrow to retry setup.")
+            alert("Couldn’t read a compatible app list. Use the ID icon to retry setup.")
             return
         }
         start()
@@ -416,10 +435,17 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         if picking { NSApp.activate(ignoringOtherApps: true); return }
         if picker.isVisible { picker.makeKeyAndOrderFront(nil); return }
         if retry != nil { recover() }
+        guard item.menu == nil, let button = item.button else { return }
+        // Let AppKit anchor the menu to the status item, including on secondary displays.
         let menu = dropdown()
-        if let button = item.button {
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
-        }
+        menu.delegate = self
+        item.menu = menu
+        button.performClick(nil)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        // Restore direct right-click access to the picker between presentations.
+        if item.menu === menu { item.menu = nil }
     }
 
     func dropdown() -> NSMenu {
@@ -442,7 +468,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         } else if let list = try? AppList(store.read()) {
             let apps = drawerApps(list)
             if !apps.isEmpty {
-                menu.addItem(.sectionHeader(title: "Show up to 2 · 10s each"))
+                menu.addItem(.sectionHeader(title: "Up to 2 icons · 10 seconds each"))
                 for app in apps {
                     let row = add(app.name, #selector(reveal(_:)))
                     row.representedObject = app.id
@@ -500,11 +526,12 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         default: break
         }
         if hasAccess {
-            let placement = options.addItem(withTitle: placementEnabled ? "Place Beside Arrow" : "Place Beside Arrow…",
+            let placement = options.addItem(withTitle: placementEnabled ? "Show Icons Next to IconDrawer" : "Show Icons Next to IconDrawer…",
                                             action: #selector(pickLayout), keyEquivalent: "")
             placement.target = self
             placement.state = placementEnabled ? .on : .off
-            options.addItem(withTitle: "Forget File Access…", action: #selector(forgetAccess), keyEquivalent: "").target = self
+            placement.toolTip = "Show revealed icons immediately to the left of the ID icon in the menu bar."
+            options.addItem(withTitle: "Restore Icons and Reset Drawer…", action: #selector(forgetAccess), keyEquivalent: "").target = self
         }
         options.addItem(.separator())
         options.addItem(withTitle: "Quit IconDrawer", action: #selector(quit), keyEquivalent: "").target = self
@@ -531,7 +558,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     func show(_ id: String, width: CGFloat?, edge: Double?) {
         let positions = placementEnabled ? layout.read() : nil
         if placementEnabled && positions == nil {
-            alert("Saved layout access is unavailable. Turn Place Beside Arrow off to use standard placement, or turn it off and on to choose the file again.")
+            alert("Saved layout access is unavailable. Turn Show Icons Next to IconDrawer off to use standard placement, or turn it off and on to choose the file again.")
             return
         }
         let candidates = reveals.filter { $0.id != id }
@@ -546,7 +573,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         }
         if hidden.contains(id) {
             guard MenuLayout.fits([id], width: width, edge: edge, positions: positions) else {
-                alert("Can’t confirm space beside the notch. Command-drag the drawer arrow closer to the clock.")
+                alert("Can’t confirm space beside the notch. Command-drag the ID icon closer to the clock.")
                 return
             }
             if positions != nil, let edge {
@@ -688,7 +715,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             return true
         } catch {
             if silent { return false }
-            alert("Couldn’t confirm the change. Click the IconDrawer arrow to retry. You can also restore icons in System Settings → Menu Bar → Allow in the Menu Bar.")
+            alert("Couldn’t confirm the change. Click the ID icon to retry. You can also restore icons in System Settings → Menu Bar → Allow in the Menu Bar.")
             return false
         }
     }

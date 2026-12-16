@@ -62,7 +62,7 @@ Task { @MainActor in
     let noAnchor = MenuLayout.placing("a", beside: nil, edge: 262, in: [:])
     precondition(noAnchor == ["status:a::Item-0": 263])
     precondition(MenuLayout.placing("a", beside: nil, edge: .nan, in: [:]) == nil)
-    print("Fresh preferences, optional placement and independent arrow passed")
+    print("Fresh preferences, optional placement and independent placement passed")
     let menu = delegate.dropdown()
     let manage = menu.items.first { $0.title.hasPrefix("Manage Apps") }!
     precondition(manage.image != nil && manage.preferredImageVisibility == .visible)
@@ -70,7 +70,12 @@ Task { @MainActor in
     let options = menu.item(withTitle: "IconDrawer")!.submenu!
     precondition(options.items.first?.action == #selector(IconDrawer.toggleLogin))
     precondition(options.items.last?.action == #selector(IconDrawer.quit))
-    print("Menu controls passed")
+    let mark = IconDrawer.menuBarIcon()
+    precondition(mark.isTemplate && mark.size == NSSize(width: 16, height: 16))
+    precondition(mark.tiffRepresentation != nil)
+    precondition(options.item(withTitle: "Show Icons Next to IconDrawer")?.state == .on)
+    precondition(options.item(withTitle: "Restore Icons and Reset Drawer…")?.action == #selector(IconDrawer.forgetAccess))
+    print("Menu controls and template icon passed")
     let broken = try data(["unknown"])
     do {
       _ = try AppList(broken)
