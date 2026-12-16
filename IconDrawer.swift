@@ -92,15 +92,15 @@ struct MenuLayout {
         return edge + 36 + Double(count) * 40 <= width
     }
 
-    static func placing(_ id: String, beside other: String?, edge: Double, in positions: [String: Double]) -> [String: Double]? {
+    static func placing(_ id: String, beside others: [String], edge: Double, in positions: [String: Double]) -> [String: Double]? {
         guard edge.isFinite, edge >= 0, edge < 100_000 else { return nil }
         let prefix = "status:\(id)::"
         var keys = positions.keys.filter { $0.hasPrefix(prefix) }.sorted { positions[$0]! < positions[$1]! }
         if keys.isEmpty { keys = [prefix + "Item-0"] }
         // Larger distances from the right edge put items to the left.
-        let occupied = other.map { app in
-            Set(positions.filter { $0.key.hasPrefix("status:\(app)::") }.values)
-        } ?? []
+        let occupied = Set(others.flatMap { app in
+            positions.filter { $0.key.hasPrefix("status:\(app)::") }.values
+        })
         var result = positions
         var position = edge + 1
         for name in keys {
@@ -111,9 +111,9 @@ struct MenuLayout {
         return result
     }
 
-    func place(_ id: String, beside other: String?, edge: Double) throws {
+    func place(_ id: String, beside others: [String], edge: Double) throws {
         guard let original = read() else { throw CocoaError(.fileReadNoPermission) }
-        guard let updated = Self.placing(id, beside: other, edge: edge, in: original) else { throw CocoaError(.fileNoSuchFile) }
+        guard let updated = Self.placing(id, beside: others, edge: edge, in: original) else { throw CocoaError(.fileNoSuchFile) }
         guard updated != original else { return }
         guard read() == original else { throw CocoaError(.fileWriteFileExists) }
         CFPreferencesSetValue(key, updated as CFDictionary, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
@@ -218,6 +218,19 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         var remaining: Duration = .zero
     }
     private var reveals: [Reveal] = []
+    private let delays = [3, 5, 10, 15, 20, 30, 45, 60, 120]
+    var delay: Int {
+        let saved = prefs.integer(forKey: "hideSeconds")
+        return delays.contains(saved) ? saved : 10
+    }
+    var limit: Int {
+        let saved = prefs.integer(forKey: "appLimit")
+        return saved > 0 ? saved : 2
+    }
+    var summary: String {
+        if limit == 1 { return "1 app · \(delay) seconds" }
+        return "Up to \(limit) apps · \(delay) seconds each"
+    }
 
     static func menuBarIcon() -> NSImage {
         let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
@@ -295,7 +308,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         let guide = NSAlert()
         guide.messageText = "Choose what stays in your menu bar"
         guide.informativeText = """
-        Hide selected app icons, then use the ID icon to bring one back for ten seconds.
+        Hide selected app icons, then use the ID icon to bring one back for ten seconds by default.
 
         Choose the Control Center preferences file to let IconDrawer read the app list and change icon visibility. The file can contain other settings. Your choices stay on this Mac.
 
@@ -378,14 +391,14 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     @objc func forgetAccess() {
         let confirm = NSAlert()
         confirm.messageText = "Restore icons and reset the drawer?"
-        confirm.informativeText = "Your hidden icons will reappear. IconDrawer will clear your app list, order and saved file permissions, then quit. You’ll need to choose the file again next time. Icon positions and Open at Login won’t change."
+        confirm.informativeText = "Your hidden icons will reappear. IconDrawer will clear your app list, order, timer, app limit and saved file permissions, then quit. You’ll need to choose the file again next time. Icon positions and Open at Login won’t change."
         confirm.addButton(withTitle: "Cancel")
         confirm.addButton(withTitle: "Reset and Quit")
         guard confirm.runModal() == .alertSecondButtonReturn else { return }
         guard hidden.isEmpty || applyHidden([]) else { return }
         cancelReveals(except: [])
         selected.removeAll()
-        for key in ["selected", "order", "bookmark", "layoutBookmark", "restore"] {
+        for key in ["selected", "order", "bookmark", "layoutBookmark", "restore", "hideSeconds", "appLimit"] {
             prefs.removeObject(forKey: key)
         }
         quit()
@@ -468,7 +481,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         } else if let list = try? AppList(store.read()) {
             let apps = drawerApps(list)
             if !apps.isEmpty {
-                menu.addItem(.sectionHeader(title: "Up to 2 icons · 10 seconds each"))
+                menu.addItem(.sectionHeader(title: summary))
                 for app in apps {
                     let row = add(app.name, #selector(reveal(_:)))
                     row.representedObject = app.id
@@ -478,7 +491,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
                         row.action = #selector(togglePause(_:))
                         row.toolTip = "Resume auto-hide"
                     } else {
-                        row.toolTip = "Show up to two icons at once. Select again to restart the timer."
+                        row.toolTip = "Select again to restart the timer."
                     }
                 }
                 menu.addItem(.separator())
@@ -526,6 +539,24 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         default: break
         }
         if hasAccess {
+            func choices(_ title: String, values: [Int], current: Int, action: Selector, label: (Int) -> String) {
+                let submenu = NSMenu()
+                for value in values {
+                    let row = submenu.addItem(withTitle: label(value), action: action, keyEquivalent: "")
+                    row.target = self
+                    row.tag = value
+                    row.state = current == value ? .on : .off
+                }
+                options.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = submenu
+            }
+            choices("Auto-Hide After", values: delays, current: delay, action: #selector(changeDelay)) {
+                "\($0) seconds"
+            }
+            var counts = Array(1...max(5, selected.count))
+            if limit > counts.count { counts.append(limit) }
+            choices("Visible Apps", values: counts, current: limit,
+                    action: #selector(changeLimit)) { $0 == 1 ? "1 app" : "\($0) apps" }
+            options.addItem(.separator())
             let placement = options.addItem(withTitle: placementEnabled ? "Show Icons Next to IconDrawer" : "Show Icons Next to IconDrawer…",
                                             action: #selector(pickLayout), keyEquivalent: "")
             placement.target = self
@@ -540,6 +571,28 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         settings.preferredImageVisibility = .visible
         settings.submenu = options
         return menu
+    }
+
+    @objc func changeDelay(_ sender: NSMenuItem) {
+        guard delays.contains(sender.tag) else { return }
+        prefs.set(sender.tag, forKey: "hideSeconds")
+    }
+
+    @objc func changeLimit(_ sender: NSMenuItem) {
+        let count = sender.tag
+        guard count > 0 else { return }
+        if reveals.count > count {
+            let paused = reveals.filter { $0.expiry == nil }
+            guard paused.count <= count else {
+                alert("Resume a paused app before lowering the limit.")
+                return
+            }
+            let recent = reveals.filter { $0.expiry != nil }.suffix(count - paused.count)
+            let keep = Set(paused.map(\.id) + recent.map(\.id))
+            guard applyHidden(selected.subtracting(keep)) else { return }
+            cancelReveals(except: keep)
+        }
+        prefs.set(count, forKey: "appLimit")
     }
 
     @objc func reveal(_ sender: NSMenuItem) {
@@ -561,33 +614,36 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             alert("Saved layout access is unavailable. Turn Show Icons Next to IconDrawer off to use standard placement, or turn it off and on to choose the file again.")
             return
         }
-        let candidates = reveals.filter { $0.id != id }
-        let paused = candidates.filter { $0.expiry == nil }
-        var other = (paused.first ?? candidates.last)?.id
-        if let existing = other, !MenuLayout.fits([id, existing], width: width, edge: edge, positions: positions) {
-            other = nil
-        }
-        guard paused.count <= 1, paused.isEmpty || other != nil else {
-            alert("Resume a paused icon before showing another.")
+        guard MenuLayout.fits([id], width: width, edge: edge, positions: positions) else {
+            alert("Can’t confirm space beside the notch. Command-drag the ID icon closer to the clock.")
             return
         }
-        if hidden.contains(id) {
-            guard MenuLayout.fits([id], width: width, edge: edge, positions: positions) else {
-                alert("Can’t confirm space beside the notch. Command-drag the ID icon closer to the clock.")
-                return
+        let candidates = reveals.filter { $0.id != id }
+        var others = candidates.filter { $0.expiry == nil }.map(\.id)
+        guard others.count < limit,
+              MenuLayout.fits(others + [id], width: width, edge: edge, positions: positions) else {
+            alert("Resume a paused app before showing another.")
+            return
+        }
+        for active in candidates.reversed() where active.expiry != nil {
+            if others.count == limit - 1 { break }
+            if MenuLayout.fits(others + [id, active.id], width: width, edge: edge, positions: positions) {
+                others.append(active.id)
             }
+        }
+        if hidden.contains(id) {
             if positions != nil, let edge {
-                do { try layout.place(id, beside: other, edge: edge) }
+                do { try layout.place(id, beside: others, edge: edge) }
                 catch {
                     if width != nil { alert("Couldn’t verify placement beside the notch."); return }
                     alert("Couldn’t save the new position. This icon will use its current location.")
                 }
             }
         }
-        let visible = Set([id, other].compactMap { $0 })
+        let visible = Set(others + [id])
         guard applyHidden(selected.subtracting(visible)) else { return }
-        cancelReveals(except: other.map { [$0] } ?? [])
-        schedule(id, for: .seconds(10))
+        cancelReveals(except: Set(others))
+        schedule(id, for: .seconds(delay))
     }
 
     @objc func togglePause(_ sender: NSMenuItem) {

@@ -35,7 +35,7 @@ try data(["TrailingItemPreferredPositions": [anchor: 440.0, "module:Clock": 0.0]
   precondition(visible == ids, "line \(line) expected \(ids), saw \(visible)")
   let positions = delegate.layout.read()!
   let offsets = ids.compactMap { positions["status:\($0)::Item-0"] }
-  if ids.count <= 2 {
+  if ids.count <= delegate.limit {
     precondition(Set(offsets).count == ids.count && offsets.allSatisfy { $0 > 440 })
   }
   precondition(positions[anchor] == 440 && positions["module:Clock"] == 0)
@@ -59,10 +59,10 @@ Task { @MainActor in
     precondition(fresh.hidden.isEmpty && layout.read()?.count == 2)
     fresh.saveSelection([])
     prefs.set(Data([1]), forKey: "layoutBookmark")
-    let noAnchor = MenuLayout.placing("a", beside: nil, edge: 262, in: [:])
+    let noAnchor = MenuLayout.placing("a", beside: [], edge: 262, in: [:])
     precondition(noAnchor == ["status:a::Item-0": 263])
-    precondition(MenuLayout.placing("a", beside: nil, edge: .nan, in: [:]) == nil)
-    print("Fresh preferences, optional placement and independent placement passed")
+    precondition(MenuLayout.placing("a", beside: [], edge: .nan, in: [:]) == nil)
+    print("Fresh preferences and optional placement passed")
     let menu = delegate.dropdown()
     let manage = menu.items.first { $0.title.hasPrefix("Manage Apps") }!
     precondition(manage.image != nil && manage.preferredImageVisibility == .visible)
@@ -150,6 +150,26 @@ Task { @MainActor in
     try await Task.sleep(for: .seconds(4))
     try verify(["c"])
     print("Notch capacity, paused slot protection and remaining time passed")
+    let delays = options.item(withTitle: "Auto-Hide After")!.submenu!
+    let limits = options.item(withTitle: "Visible Apps")!.submenu!
+    precondition(delays.item(withTag: 10)?.state == .on && limits.item(withTag: 2)?.state == .on)
+    delegate.changeLimit(limits.item(withTag: 3)!)
+    show("a")
+    show("b")
+    try verify(["a", "b", "c"])
+    delegate.togglePause(pause)
+    delegate.changeLimit(limits.item(withTag: 1)!)
+    try verify(["a"])
+    delegate.togglePause(pause)
+    delegate.changeDelay(delays.item(withTag: 3)!)
+    show("b")
+    try verify(["b"])
+    let adjusted = IconDrawer(prefs: prefs, store: store, layout: layout)
+    precondition(adjusted.limit == 1 && adjusted.delay == 3)
+    precondition(adjusted.summary == "1 app · 3 seconds")
+    try await Task.sleep(for: .seconds(4.5))
+    try verify([])
+    print("Saved settings, three distinct positions, reducing to one, pause protection and 3s expiry passed")
     precondition(delegate.applicationShouldTerminate(app) == .terminateNow)
     let restored = try AppList(delegate.store.read())
     precondition(NSArray(array: restored.rows).isEqual(to: rows))

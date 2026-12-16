@@ -2,7 +2,7 @@
 
 # IconDrawer
 
-Keep a few Mac menu bar apps out of sight until you need them. Click the ID icon, choose an app, and its own icon comes back for ten seconds. The app keeps running.
+Keep a few Mac menu bar apps out of sight until you need them. Click the ID icon, choose an app, and its own icon comes back for ten seconds by default. The app keeps running.
 
 **macOS 27 · Apple silicon · MIT · Source preview**
 
@@ -14,7 +14,8 @@ Keep a few Mac menu bar apps out of sight until you need them. Click the ID icon
 
 ## Why use it?
 
-- Show one or two icons independently. A third replaces the oldest unpaused one.
+- Choose **IconDrawer → Auto-Hide After** to set the delay for new reveals from 3 to 120 seconds. Each app has its own timer.
+- Choose **IconDrawer → Visible Apps** to set the maximum number shown at once. The default is two. Reducing the limit hides the oldest unpaused apps first. Available space beside the notch can further limit how many fit.
 - Pause an icon while you use it. Resume continues the time left.
 - Right-click the ID icon to choose several apps or drag checked rows into order. **Manage Apps** also offers Quick Add.
 - Keep the normal macOS layout, or opt in to placement beside the ID icon.

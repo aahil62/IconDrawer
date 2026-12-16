@@ -15,9 +15,9 @@ Both files contain other settings. Choosing a file grants access at the file lev
 
 ## What stays on your Mac
 
-Local preferences under `org.icondrawer.IconDrawer` store selected app identifiers, their order, a list of icons to restore, and saved file references called bookmarks. The current timers and pause state live in memory. macOS may independently store standard window, file picker, login and diagnostic information.
+Local preferences under `org.icondrawer.IconDrawer` store selected app identifiers, their order, the auto-hide delay, the visible app limit, a list of icons to restore, and saved file references called bookmarks. The current timers and pause state live in memory. macOS may independently store standard window, file picker, login and diagnostic information.
 
-**Restore Icons and Reset Drawer** attempts to restore visibility, clears the app's saved list, order and file bookmarks, and quits. It leaves saved menu bar positions and login registration alone. Disable Open at Login separately. If restoration fails, the app keeps the recovery list so you can try again.
+**Restore Icons and Reset Drawer** attempts to restore visibility, clears the app's saved list, order, timer and limit settings, and file bookmarks, and quits. It leaves saved menu bar positions and login registration alone. Disable Open at Login separately. If restoration fails, the app keeps the recovery list so you can try again.
 
 ## Reporting problems
 
