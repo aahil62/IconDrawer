@@ -92,25 +92,39 @@ struct MenuLayout {
         return edge + 36 + Double(count) * 40 <= width
     }
 
-    // Slots are ordered nearest to farthest, independently of selection age.
-    static func placing(_ ids: [String], edge: Double, in positions: [String: Double]) -> [String: Double]? {
+    static let drawerKey = "status:org.icondrawer.IconDrawer::Drawer"
+
+    // Positions increase toward the left. Fit every slot before the next
+    // stationary item, even when macOS has assigned fractional offsets.
+    static func placing(_ ids: [String], edge: Double, right: Bool = false, drawer: Set<String> = [],
+                        in positions: [String: Double]) -> [String: Double]? {
         guard edge.isFinite, edge >= 0, edge < 100_000 else { return nil }
-        var result = positions
-        var offset = edge
+        var keys: [String] = []
         for id in ids {
             let prefix = "status:\(id)::"
-            var keys = positions.keys.filter { $0.hasPrefix(prefix) }.sorted { positions[$0]! < positions[$1]! }
-            if keys.isEmpty { keys = [prefix + "Item-0"] }
-            for key in keys {
-                offset += 1
-                result[key] = offset
-            }
+            let items = positions.keys.filter { $0.hasPrefix(prefix) }.sorted { positions[$0]! < positions[$1]! }
+            keys += items.isEmpty ? [prefix + "Item-0"] : items
+        }
+        let direction = right ? -1.0 : 1.0
+        let distances = positions.filter { key, _ in
+            !keys.contains(key) && !drawer.contains { key.hasPrefix("status:\($0)::") }
+        }.values
+            .map { ($0 - edge) * direction }.filter { $0 > 0 }
+        let space = min(distances.min() ?? .infinity, right ? edge : .infinity)
+        let step = min(1, space / Double(keys.count + 1))
+        var result = positions
+        var offset = edge
+        for key in keys {
+            let next = offset + step * direction
+            guard next != offset, next >= 0 else { return nil }
+            result[key] = next
+            offset = next
         }
         return result
     }
 
-    func place(_ ids: [String], edge: Double, original: [String: Double]) throws {
-        guard let updated = Self.placing(ids, edge: edge, in: original) else { throw CocoaError(.fileNoSuchFile) }
+    func place(_ ids: [String], edge: Double, right: Bool, drawer: Set<String>, original: [String: Double]) throws {
+        guard let updated = Self.placing(ids, edge: edge, right: right, drawer: drawer, in: original) else { throw CocoaError(.fileNoSuchFile) }
         guard updated != original else { return }
         guard read() == original else { throw CocoaError(.fileWriteFileExists) }
         CFPreferencesSetValue(key, updated as CFDictionary, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
@@ -375,6 +389,11 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
 
     func start() {
         guard hasAccess else { welcome(); return }
+        guard hasLayoutAccess, layout.read() != nil else {
+            if !hidden.isEmpty { _ = applyHidden([], silent: true) }
+            pickLayout()
+            return
+        }
         recover()
         guard retry == nil else { return }
         if selected.isEmpty { editApps() }
@@ -387,11 +406,11 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         guide.informativeText = """
         Hide selected app icons, then use the ID icon to bring one back for ten seconds by default.
 
-        Choose the Control Center preferences file to let IconDrawer read the app list and change icon visibility. The file can contain other settings. Your choices stay on this Mac.
+        Choose two settings files. Control Center lets IconDrawer hide and show icons. Menu Bar lets it put them to the left of ID or beside another icon you choose.
 
-        No Accessibility or Screen Recording access. You can enable precise placement separately later.
+        Your choices stay on this Mac. No Accessibility or Screen Recording access.
         """
-        guide.addButton(withTitle: "Choose File…")
+        guide.addButton(withTitle: "Choose Files…")
         guide.addButton(withTitle: "Later")
         guide.addButton(withTitle: "Quit")
         NSApp.activate(ignoringOtherApps: true)
@@ -408,6 +427,11 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         retry?.cancel()
         retry = nil
         guard hasAccess, !selected.isEmpty || !hidden.isEmpty else { return }
+        guard hasLayoutAccess, layout.read() != nil else {
+            if !hidden.isEmpty { _ = applyHidden([], silent: true) }
+            cancelReveals(except: [])
+            return
+        }
         if applyHidden(selected.subtracting(reveals.map(\.id)), silent: true) {
             item.button?.toolTip = "IconDrawer · Right-click to edit apps"
             return
@@ -463,37 +487,102 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         return true
     }
 
-    var placementEnabled: Bool { prefs.data(forKey: "layoutBookmark") != nil }
+    var hasLayoutAccess: Bool { prefs.data(forKey: "layoutBookmark") != nil }
 
     @objc func forgetAccess() {
         let confirm = NSAlert()
         confirm.messageText = "Restore icons and reset the drawer?"
-        confirm.informativeText = "Your hidden icons will reappear. IconDrawer will clear your app list, order, timer, app limit and saved file permissions, then quit. You’ll need to choose the file again next time. Icon positions and Open at Login won’t change."
+        confirm.informativeText = "Your hidden icons will reappear. IconDrawer will clear your app list, order, timer, app limit, placement and saved file permissions, then quit. You’ll need to choose both files again next time. Icon positions and Open at Login won’t change."
         confirm.addButton(withTitle: "Cancel")
         confirm.addButton(withTitle: "Reset and Quit")
         guard confirm.runModal() == .alertSecondButtonReturn else { return }
         guard hidden.isEmpty || applyHidden([]) else { return }
         cancelReveals(except: [])
         selected.removeAll()
-        for key in ["selected", "order", "bookmark", "layoutBookmark", "restore", "hideSeconds", "appLimit"] {
+        for key in ["selected", "order", "bookmark", "layoutBookmark", "restore", "hideSeconds", "appLimit", "placementKey", "placementRight"] {
             prefs.removeObject(forKey: key)
         }
         quit()
     }
 
     @objc func pickLayout() {
-        if placementEnabled {
+        guard requestFile(layout.file, key: "layoutBookmark",
+                          message: "Choose com.apple.MenuBar.plist to save icon positions. The default is left of IconDrawer. macOS keeps these positions after you quit.") else { return }
+        guard layout.read() != nil else {
             prefs.removeObject(forKey: "layoutBookmark")
-            scoped.filter { $0 == layout.file }.forEach { $0.stopAccessingSecurityScopedResource() }
-            scoped.removeAll { $0 == layout.file }
+            alert("No saved layout found. Command-drag a menu bar icon once, then reopen ID to finish setup.")
             return
         }
-        guard requestFile(layout.file, key: "layoutBookmark",
-                          message: "Choose com.apple.MenuBar.plist to place revealed icons just left of the ID icon. macOS keeps these positions after you quit.") else { return }
-        if layout.read() == nil {
-            prefs.removeObject(forKey: "layoutBookmark")
-            alert("No saved layout found. Command-drag an icon in the menu bar, then try again. Standard placement is still available.")
+        start()
+    }
+
+    private func placementTargets(_ positions: [String: Double], list: AppList) -> [(key: String, name: String)] {
+        let names = ["UserSwitcher": "Profile Switcher", "FastUserSwitching": "Profile Switcher",
+                     "BentoBox-0": "Control Center", "WiFi": "Wi-Fi", "ScreenMirroring": "Screen Mirroring",
+                     "NowPlaying": "Now Playing", "ScreenTime": "Screen Time"]
+        let running = NSWorkspace.shared.runningApplications
+        var targets: [(key: String, name: String)] = []
+        for (key, value) in positions where value.isFinite && value >= 0 {
+            if key.hasPrefix("module:") {
+                let module = String(key.dropFirst(7))
+                guard module != "Clock", !module.isEmpty else { continue }
+                targets.append((key, names[module] ?? module))
+            } else if key.hasPrefix("status:"), let split = key.range(of: "::") {
+                let id = String(key[..<split.lowerBound].dropFirst(7))
+                guard id != Bundle.main.bundleIdentifier, !selected.contains(id),
+                      list.indices[id] == nil || list.visible(id),
+                      let name = running.first(where: { $0.bundleIdentifier == id })?.localizedName else { continue }
+                targets.append((key, name))
+            }
         }
+        return targets.sorted { positions[$0.key]! > positions[$1.key]! }
+    }
+
+    func placementMenu(_ positions: [String: Double], list: AppList) -> NSMenu {
+        let menu = NSMenu()
+        let targets = placementTargets(positions, list: list)
+        let current = prefs.string(forKey: "placementKey")
+        let right = prefs.bool(forKey: "placementRight")
+        let standard = menu.addItem(withTitle: "Left of IconDrawer", action: #selector(setPlacement), keyEquivalent: "")
+        standard.target = self
+        if !targets.contains(where: { $0.key == current }) { standard.state = .on }
+        if !targets.isEmpty { menu.addItem(.separator()) }
+        var counts = [String: Int]()
+        for target in targets {
+            counts[target.name, default: 0] += 1
+            let number = counts[target.name]!
+            let title = number == 1 ? target.name : "\(target.name) (\(number))"
+            let group = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            let sides = NSMenu()
+            group.submenu = sides
+            if current == target.key { group.state = .on }
+            for side in ["Left", "Right"] {
+                let option = sides.addItem(withTitle: "\(side) of \(title)", action: #selector(setPlacement), keyEquivalent: "")
+                option.target = self
+                option.representedObject = target.key
+                option.tag = side == "Right" ? 1 : 0
+                if current == target.key && right == (option.tag == 1) { option.state = .on }
+            }
+        }
+        return menu
+    }
+
+    @objc func setPlacement(_ sender: NSMenuItem) {
+        // Return active icons to the drawer before changing their insertion point.
+        if !reveals.isEmpty {
+            guard applyHidden(selected) else { return }
+            cancelReveals(except: [])
+        }
+        prefs.set(sender.representedObject as? String, forKey: "placementKey")
+        prefs.set(sender.tag == 1, forKey: "placementRight")
+    }
+
+    func placement(_ positions: [String: Double], edge: Double?) -> (offset: Double?, right: Bool) {
+        if let key = prefs.string(forKey: "placementKey"), let offset = positions[key],
+           let list = try? AppList(store.read()), placementTargets(positions, list: list).contains(where: { $0.key == key }) {
+            return (offset, prefs.bool(forKey: "placementRight"))
+        }
+        return (positions[MenuLayout.drawerKey] ?? edge, false)
     }
 
     @objc func pick() {
@@ -557,9 +646,14 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             add("Retry Now", #selector(recover))
             menu.addItem(.separator())
         }
+        let positions = hasLayoutAccess ? layout.read() : nil
+        var placementOptions: NSMenu?
         if !hasAccess {
             add("Set Up IconDrawer…", #selector(welcome))
-        } else if let list = try? AppList(store.read()) {
+        } else if positions == nil {
+            add("Choose Menu Bar Layout File…", #selector(pickLayout))
+        } else if let list = try? AppList(store.read()), let positions {
+            placementOptions = placementMenu(positions, list: list)
             let apps = drawerApps(list)
             if !apps.isEmpty {
                 menu.addItem(.sectionHeader(title: summary))
@@ -635,11 +729,9 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             choices("Visible Apps", values: counts, current: limit,
                     action: #selector(changeLimit)) { $0 == 1 ? "1 app" : "\($0) apps" }
             options.addItem(.separator())
-            let placement = options.addItem(withTitle: placementEnabled ? "Show Icons Next to IconDrawer" : "Show Icons Next to IconDrawer…",
-                                            action: #selector(pickLayout), keyEquivalent: "")
-            placement.target = self
-            placement.state = placementEnabled ? .on : .off
-            placement.toolTip = "Show revealed icons immediately to the left of the ID icon in the menu bar."
+            if let placementOptions {
+                options.addItem(withTitle: "Placement", action: nil, keyEquivalent: "").submenu = placementOptions
+            }
             options.addItem(withTitle: "Restore Icons and Reset Drawer…", action: #selector(forgetAccess), keyEquivalent: "").target = self
         }
         options.addItem(.separator())
@@ -687,9 +779,8 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     }
 
     func show(_ id: String, width: CGFloat?, edge: Double?) {
-        let positions = placementEnabled ? layout.read() : nil
-        if placementEnabled && positions == nil {
-            alert("Saved layout access is unavailable. Turn Show Icons Next to IconDrawer off to use standard placement, or turn it off and on to choose the file again.")
+        guard hasLayoutAccess, let positions = layout.read() else {
+            alert("Choose the Menu Bar layout file from ID to place your icons.")
             return
         }
         if let index = reveals.firstIndex(where: { $0.id == id }) {
@@ -711,16 +802,14 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         }
         next.append(Reveal(id: id, slot: slot, deadline: .now))
         let ordered = next.sorted { $0.slot < $1.slot }.map(\.id)
-        let anchor = positions?["status:org.icondrawer.IconDrawer::Drawer"] ?? edge
-        if let positions {
-            guard let anchor else { alert("Couldn’t locate the ID icon on this display."); return }
-            do { try layout.place(ordered, edge: anchor, original: positions) }
-            catch { alert("Couldn’t save icon positions. Please retry."); return }
-        }
+        let target = placement(positions, edge: edge)
+        guard let anchor = target.offset else { alert("Couldn’t locate the ID icon on this display."); return }
+        do { try layout.place(ordered, edge: anchor, right: target.right, drawer: selected, original: positions) }
+        catch { alert("Couldn’t save icon positions. Please retry."); return }
         // Notch width is an estimate. Never discard an app on that basis.
-        let fits = MenuLayout.fits(ordered, width: width, edge: edge, positions: positions)
+        let fits = MenuLayout.fits(target.right ? [] : ordered, width: width, edge: anchor, positions: positions)
         item.button?.toolTip = fits ? "IconDrawer · Right-click to edit apps"
-            : "Space is tight. Command-drag ID closer to the clock to make room."
+            : "Space is tight. Choose a placement closer to the clock."
         let visible = Set(ordered)
         guard applyHidden(selected.subtracting(visible)) else { return }
         cancelReveals(except: visible)
@@ -799,6 +888,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     }
 
     func saveSelection(_ ids: Set<String>, order: [String] = []) {
+        guard hasLayoutAccess, layout.read() != nil else { return }
         guard applyHidden(ids.subtracting(reveals.map(\.id))) else { return }
         cancelReveals(except: ids)
         selected = ids
@@ -809,6 +899,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
 
     @objc func editApps() {
         guard hasAccess else { welcome(); return }
+        guard hasLayoutAccess, layout.read() != nil else { pickLayout(); return }
         if picker.isVisible { picker.makeKeyAndOrderFront(nil); return }
         guard let list = try? AppList(store.read()) else { pick(); return }
         let current = drawerApps(list)

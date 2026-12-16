@@ -18,7 +18,7 @@ Keep a few Mac menu bar apps out of sight until you need them. Click the ID icon
 - Choose **IconDrawer → Visible Apps** to set the maximum number shown at once. The default is two. Reducing the limit hides the oldest unpaused apps first. When the limit is full, a new app takes the oldest unpaused app’s slot.
 - Select several apps without reopening the drawer. A checkmark shows which apps are revealed. Use the pause or play control beside a checked app to pause or resume its timer. Move out of the drawer to dismiss it.
 - Right-click the ID icon to choose several apps or drag checked rows into order. **Manage Apps** also offers Quick Add.
-- Keep the normal macOS layout, or opt in to placement beside the ID icon.
+- Reveal apps to the left of ID by default, or choose either side of another menu bar item.
 - No account, analytics, network client, Accessibility permission or Screen Recording permission.
 
 <img src="docs/picker.png" width="300" alt="The native picker showing three checked apps with drag handles and one unchecked app">
@@ -38,17 +38,20 @@ This produces a locally signed development build. There is no published binary o
 
 ## First launch
 
-1. Choose **Later** to explore without granting access, or **Choose File** to set up the drawer. Confirm the selected file is `group.com.apple.controlcenter.plist`. IconDrawer uses this file to read the app list and change icon visibility.
-2. Check the apps you want to hide and click **Done**. Start with one nonessential app. Open the ID icon and select it to bring its icon back.
-3. Optional — choose **IconDrawer → Show Icons Next to IconDrawer** and select `com.apple.MenuBar.plist`. This saves preferred positions to the left of ID. With two slots, selecting A, B, then C gives `A ID`, `B A ID`, then `B C ID`. You can also Command-drag the ID icon closer to the clock to make room on a notched screen.
+1. Choose **Choose Files** and confirm `group.com.apple.controlcenter.plist` for visibility, then `com.apple.MenuBar.plist` for placement. Both files are required. **Later** leaves setup unfinished.
+2. Check the apps you want to hide and click **Done**. Click ID, then an app to reveal it.
+3. The default is **Left of IconDrawer**. With two slots, choosing A, B, then C gives `A ID`, `B A ID`, then `B C ID`.
+4. For a different position, choose **ID → IconDrawer → Placement**, pick a target and choose its left or right side. The nearest slot fills first. Changing placement returns active icons to the drawer. The next reveal uses your choice.
+
+Targets come from saved macOS positions. Apps in the drawer cannot serve as targets. If a running app has no saved position, try Command-dragging its icon once. If its position disappears or the app quits, new reveals fall back to the left of ID. System items can retain saved positions while hidden.
 
 ## Compatibility and recovery
 
 This is a preview for macOS 27. The code uses two undocumented preference formats. Apple may change either format. System controls such as Wi-Fi and battery are excluded. The app manages visibility by application, so several icons from one app may appear together.
 
-Notch detection estimates room using the ID icon position and an allowance per icon. Standard placement is controlled by macOS. Wide items, multiple displays and changes to the active screen can affect placement. If space looks tight, the ID tooltip suggests moving ID closer to the clock. The estimate does not reduce your chosen limit.
+Notch detection estimates room using the chosen position and an allowance per icon. macOS controls final layout. Wide items, multiple displays and changes to the active screen can affect placement. If space looks tight, the ID tooltip suggests moving ID closer to the clock. The estimate does not reduce your chosen limit.
 
-After a temporary read failure, the app keeps its recovery list and retries every 30 seconds. If access is lost, reopen the ID icon to choose the file again. Quit normally to restore the visibility of items IconDrawer hid. If a crash or system update leaves an icon hidden, use **System Settings → Menu Bar → Allow in the Menu Bar**. Command-drag an icon to change its saved position.
+After a temporary app-list read failure, the app keeps its recovery list and retries every 30 seconds. If access is lost, reopen the ID icon to choose the file again. Quit normally to restore the visibility of items IconDrawer hid. If a crash or system update leaves an icon hidden, use **System Settings → Menu Bar → Allow in the Menu Bar**. Command-drag an icon to change its saved position.
 
 To remove IconDrawer, disable Open at Login, then choose **IconDrawer → Restore Icons and Reset Drawer → Reset and Quit** and move the app to Trash. See [privacy details](PRIVACY.md) for what persists.
 
