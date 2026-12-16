@@ -1,0 +1,158 @@
+import AppKit
+
+setbuf(stdout, nil)
+
+let app = NSApplication.shared
+
+let suite = "IconDrawer.tests." + UUID().uuidString
+let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(suite)
+let prefs = UserDefaults(suiteName: suite)!
+try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+let store = Store(file: root.appendingPathComponent("apps.plist"))
+let layout = MenuLayout(file: root.appendingPathComponent("positions.plist"))
+let delegate = IconDrawer(prefs: prefs, store: store, layout: layout)
+delegate.selected = ["a", "b", "c"]
+let anchor = "status:org.example.stationary::Item-0"
+var rows: [Any] = ["a", "b", "c"].flatMap { id -> [Any] in
+  [["bundle": ["_0": id]], ["isAllowed": true]]
+}
+rows += [
+  ["bundle": ["_0": "off"]], ["isAllowed": false],
+  ["bundle": ["_0": "com.apple.system"]], ["isAllowed": true],
+]
+func data(_ object: Any) throws -> Data {
+  try PropertyListSerialization.data(fromPropertyList: object, format: .binary, options: 0)
+}
+try data(["trackedApplications": try data(rows)]).write(to: delegate.store.file)
+try data(["TrailingItemPreferredPositions": [anchor: 440.0, "module:Clock": 0.0]]).write(
+  to: delegate.layout.file)
+@MainActor func show(_ id: String) {
+  delegate.show(id, width: nil, edge: 440)
+}
+@MainActor func verify(_ ids: Set<String>, line: Int = #line) throws {
+  let state = try AppList(delegate.store.read())
+  let visible = Set(state.indices.keys.filter { state.visible($0) })
+  precondition(visible == ids, "line \(line) expected \(ids), saw \(visible)")
+  let positions = delegate.layout.read()!
+  let offsets = ids.compactMap { positions["status:\($0)::Item-0"] }
+  if ids.count <= 2 {
+    precondition(Set(offsets).count == ids.count && offsets.allSatisfy { $0 > 440 })
+  }
+  precondition(positions[anchor] == 440 && positions["module:Clock"] == 0)
+}
+Task { @MainActor in
+  do {
+    defer {
+      prefs.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let fresh = IconDrawer(prefs: prefs, store: store, layout: layout)
+    precondition(!fresh.hasAccess && !fresh.placementEnabled)
+    precondition(fresh.dropdown().item(withTitle: "Set Up IconDrawer…") != nil)
+    fresh.recover()
+    let untouchedStart = try store.read()
+    precondition(untouchedStart == (try? data(rows)))
+    prefs.set(Data([1]), forKey: "bookmark")
+    precondition(!fresh.placementEnabled)
+    fresh.saveSelection(["a"])
+    fresh.show("a", width: 600, edge: 410)
+    precondition(fresh.hidden.isEmpty && layout.read()?.count == 2)
+    fresh.saveSelection([])
+    prefs.set(Data([1]), forKey: "layoutBookmark")
+    let noAnchor = MenuLayout.placing("a", beside: nil, edge: 262, in: [:])
+    precondition(noAnchor == ["status:a::Item-0": 263])
+    precondition(MenuLayout.placing("a", beside: nil, edge: .nan, in: [:]) == nil)
+    print("Fresh preferences, optional placement and independent arrow passed")
+    let menu = delegate.dropdown()
+    let manage = menu.items.first { $0.title.hasPrefix("Manage Apps") }!
+    precondition(manage.image != nil && manage.preferredImageVisibility == .visible)
+    precondition(manage.action == #selector(IconDrawer.editApps) || manage.submenu?.items.first?.action == #selector(IconDrawer.editApps))
+    let options = menu.item(withTitle: "IconDrawer")!.submenu!
+    precondition(options.items.first?.action == #selector(IconDrawer.toggleLogin))
+    precondition(options.items.last?.action == #selector(IconDrawer.quit))
+    print("Menu controls passed")
+    let broken = try data(["unknown"])
+    do {
+      _ = try AppList(broken)
+      fatalError("Accepted unknown schema")
+    } catch CocoaError.propertyListReadCorrupt {}
+    let initial = try delegate.store.read()
+    do {
+      try delegate.store.write(broken, replacing: Data())
+      fatalError("Overwrote a concurrent change")
+    } catch CocoaError.fileWriteFileExists {}
+    let afterConflict = try delegate.store.read()
+    precondition(initial == afterConflict)
+    precondition(MenuLayout.fits(["a", "b"], width: nil, edge: 440, positions: nil))
+    precondition(!MenuLayout.fits(["a"], width: 500, edge: 440, positions: layout.read()))
+    precondition(!MenuLayout.fits(["a"], width: 562, edge: nil, positions: nil))
+    precondition(MenuLayout.fits(["a","b"], width: 562, edge: 440, positions: layout.read()))
+    delegate.saveSelection(["a", "b"], order: ["b", "a"])
+    let extra = NSMenuItem()
+    extra.representedObject = "c"
+    delegate.addApp(extra)
+    delegate.addApp(extra)
+    let relaunched = IconDrawer(prefs: prefs, store: store, layout: layout)
+    precondition(relaunched.selected == ["a", "b", "c"])
+    precondition(relaunched.hidden == relaunched.selected)
+    precondition(relaunched.prefs.stringArray(forKey: "order") == ["b", "a", "c"])
+    let good = try store.read()
+    try store.write(broken, replacing: good)
+    delegate.recover()
+    let untouched = try store.read()
+    precondition(untouched == broken && delegate.hidden == delegate.selected)
+    precondition(delegate.dropdown().item(withTitle: "Retry Now") != nil)
+    try store.write(initial, replacing: broken)
+    delegate.recover()
+    try verify([])
+    precondition(delegate.dropdown().item(withTitle: "Retry Now") == nil)
+    print("Order persistence and interrupted preference recovery passed")
+    precondition(relaunched.applyHidden([]))
+    try verify(delegate.selected)
+    precondition(delegate.applyHidden(delegate.selected))
+    try verify([])
+    print("Validation, concurrent change, selection, relaunch and recovery passed")
+    show("a")
+    try verify(["a"])
+    show("b")
+    try verify(["a", "b"])
+    show("c")
+    try verify(["b", "c"])
+    try await Task.sleep(for: .seconds(4))
+    show("b")
+    try verify(["b", "c"])
+    try await Task.sleep(for: .seconds(4))
+    try verify(["b", "c"])
+    try await Task.sleep(for: .seconds(4))
+    try verify(["b"])
+    try await Task.sleep(for: .seconds(4))
+    try verify([])
+    print("Slot limit, replacement, separate positions, renewal and staggered 10s expiry passed")
+    delegate.show("a", width: 530, edge: 440)
+    delegate.show("b", width: 530, edge: 440)
+    try verify(["b"])
+    delegate.show("a", width: 562, edge: 440)
+    try verify(["a", "b"])
+    try await Task.sleep(for: .seconds(8))
+    let pause = NSMenuItem()
+    pause.representedObject = "a"
+    delegate.togglePause(pause)
+    show("c")
+    try verify(["a", "c"])
+    try await Task.sleep(for: .seconds(3))
+    try verify(["a", "c"])
+    delegate.togglePause(pause)
+    try await Task.sleep(for: .seconds(4))
+    try verify(["c"])
+    print("Notch capacity, paused slot protection and remaining time passed")
+    precondition(delegate.applicationShouldTerminate(app) == .terminateNow)
+    let restored = try AppList(delegate.store.read())
+    precondition(NSArray(array: restored.rows).isEqual(to: rows))
+    print("Previously hidden items and Apple controls preserved")
+  } catch {
+    print(error)
+    exit(1)
+  }
+  exit(0)
+}
+app.run()

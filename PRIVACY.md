@@ -1,0 +1,24 @@
+# Privacy in IconDrawer 1.4
+
+IconDrawer runs locally. Its runtime code contains no analytics, ads, accounts, update checks, crash-reporting service or network client. The app does not request Accessibility, Screen Recording, Input Monitoring, Full Disk Access, administrator rights or a system protection override. It uses its own menu button and the pointer location to identify the active display. It does not install a global keyboard or mouse monitor.
+
+## What the app reads and changes
+
+| Choice | Data and purpose |
+| --- | --- |
+| Choose File | Reads the list of tracked apps in `group.com.apple.controlcenter.plist`. Changes the `isAllowed` flags inside `trackedApplications` for icons it manages. The entire encoded array is written back. |
+| Place Beside Arrow | Optional. Reads and writes the `TrailingItemPreferredPositions` dictionary in `com.apple.MenuBar.plist`. Positions can persist after the feature is disabled or the app quits. |
+| Manage Apps | Uses macOS workspace information to find names, icons, installed paths and running apps. |
+| Open at Login | Optional. Registers the app with macOS through Service Management. |
+
+Both files contain other settings. Choosing a file grants access at the file level. The app is not sandboxed, so these choices are not a system-enforced limit on everything the process could read. Inspect [the preference code](IconDrawer.swift) and [file paths](main.swift).
+
+## What stays on your Mac
+
+Local preferences under `org.icondrawer.IconDrawer` store selected app identifiers, their order, a list of icons to restore, and saved file references called bookmarks. The current timers and pause state live in memory. macOS may independently store standard window, file picker, login and diagnostic information.
+
+**Forget File Access** attempts to restore visibility, clears the app's saved list, order and file bookmarks, and quits. It leaves saved menu bar positions and login registration alone. Disable Open at Login separately. If restoration fails, the app keeps the recovery list so you can try again.
+
+## Reporting problems
+
+Report the app version, macOS version, display arrangement and steps to reproduce. Keep preference files, saved bookmarks, complete system logs and identifying screenshots private. For a suspected security problem use a private repository advisory when available. Never post sensitive data to a public issue.

@@ -1,0 +1,704 @@
+import AppKit
+import SwiftUI
+import ServiceManagement
+
+typealias Record = [String: Any]
+
+struct AppList {
+    var rows: [Any]
+    var indices: [String: Int] = [:]
+
+    init(_ data: Data) throws {
+        let object = try PropertyListSerialization.propertyList(from: data, format: nil)
+        guard let array = object as? [Any], array.count.isMultiple(of: 2) else {
+            throw CocoaError(.propertyListReadCorrupt)
+        }
+        rows = array
+        for i in stride(from: 0, to: array.count, by: 2) {
+            guard let key = array[i] as? Record,
+                  let bundle = key["bundle"] as? Record,
+                  let id = bundle["_0"] as? String,
+                  !id.hasPrefix("com.apple."), id != Bundle.main.bundleIdentifier,
+                  let entry = array[i+1] as? Record, entry["isAllowed"] is Bool else { continue }
+            guard indices[id] == nil else { throw CocoaError(.propertyListReadCorrupt) }
+            indices[id] = i+1
+        }
+    }
+
+    func visible(_ id: String) -> Bool {
+        guard let i = indices[id], let row = rows[i] as? Record else { return false }
+        return row["isAllowed"] as? Bool == true
+    }
+
+    mutating func set(_ ids: Set<String>, visible: Bool) -> Set<String> {
+        var changes = Set<String>()
+        for id in ids {
+            guard let i = indices[id], var row = rows[i] as? Record,
+                  self.visible(id) != visible else { continue }
+            row["isAllowed"] = visible
+            rows[i] = row
+            changes.insert(id)
+        }
+        return changes
+    }
+
+    func encoded() throws -> Data {
+        try PropertyListSerialization.data(fromPropertyList: rows, format: .binary, options: 0)
+    }
+}
+
+struct Store {
+    let file: URL
+    var domain: CFString { file.deletingPathExtension().path as CFString }
+    let key = "trackedApplications" as CFString
+
+    func sync() -> Bool {
+        CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+    }
+
+    func read() throws -> Data {
+        guard sync(), let data = CFPreferencesCopyValue(key, domain, kCFPreferencesCurrentUser,
+                                                         kCFPreferencesAnyHost) as? Data else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        return data
+    }
+
+    func write(_ data: Data, replacing original: Data) throws {
+        guard try read() == original else { throw CocoaError(.fileWriteFileExists) }
+        CFPreferencesSetValue(key, data as CFData, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        guard sync(), try read() == data else { throw CocoaError(.fileWriteUnknown) }
+    }
+}
+
+struct MenuLayout {
+    let file: URL
+    private var domain: CFString { file.deletingPathExtension().path as CFString }
+    private let key = "TrailingItemPreferredPositions" as CFString
+
+    func read() -> [String: Double]? {
+        guard CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) else { return nil }
+        return CFPreferencesCopyValue(key, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [String: Double]
+    }
+
+    // macOS gives us preferred offsets, not the rendered widths of other apps.
+    static func fits(_ ids: [String], width: CGFloat?, edge: Double?, positions: [String: Double]?) -> Bool {
+        guard let width else { return true }
+        guard let edge, edge.isFinite, edge >= 0 else { return false }
+        let positions = positions ?? [:]
+        let count = ids.reduce(0) { total, id in
+            total + max(1, positions.keys.filter { $0.hasPrefix("status:\(id)::") }.count)
+        }
+        return edge + 36 + Double(count) * 40 <= width
+    }
+
+    static func placing(_ id: String, beside other: String?, edge: Double, in positions: [String: Double]) -> [String: Double]? {
+        guard edge.isFinite, edge >= 0, edge < 100_000 else { return nil }
+        let prefix = "status:\(id)::"
+        var keys = positions.keys.filter { $0.hasPrefix(prefix) }.sorted { positions[$0]! < positions[$1]! }
+        if keys.isEmpty { keys = [prefix + "Item-0"] }
+        // Larger distances from the right edge put items to the left.
+        let occupied = other.map { app in
+            Set(positions.filter { $0.key.hasPrefix("status:\(app)::") }.values)
+        } ?? []
+        var result = positions
+        var position = edge + 1
+        for name in keys {
+            while occupied.contains(position) { position += 1 }
+            result[name] = position
+            position += 1
+        }
+        return result
+    }
+
+    func place(_ id: String, beside other: String?, edge: Double) throws {
+        guard let original = read() else { throw CocoaError(.fileReadNoPermission) }
+        guard let updated = Self.placing(id, beside: other, edge: edge, in: original) else { throw CocoaError(.fileNoSuchFile) }
+        guard updated != original else { return }
+        guard read() == original else { throw CocoaError(.fileWriteFileExists) }
+        CFPreferencesSetValue(key, updated as CFDictionary, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        guard read() == updated else { throw CocoaError(.fileWriteUnknown) }
+    }
+}
+
+struct AppPicker: View {
+    let apps: [(id: String, name: String, icon: NSImage)]
+    @State var order: [String]
+    @State private var search = ""
+    let save: ([String]) -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Apps in your drawer").font(.headline)
+            if apps.count > 8 {
+                TextField("Find an app", text: $search)
+                    .textFieldStyle(.roundedBorder)
+            }
+            Divider()
+            let matches = apps.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+            List {
+                if matches.isEmpty { Text("No matching apps").foregroundStyle(.secondary) }
+                ForEach(order, id: \.self) { id in
+                    if let app = matches.first(where: { $0.id == id }) {
+                        row(app, checked: true)
+                    }
+                }
+                .onMove { offsets, destination in
+                    order.move(fromOffsets: offsets, toOffset: destination)
+                }
+                .moveDisabled(!search.isEmpty)
+                ForEach(matches.filter { !order.contains($0.id) }, id: \.id) { app in
+                    row(app, checked: false)
+                }
+            }
+            .listStyle(.plain)
+            .frame(height: CGFloat(max(1, min(apps.count, 11))) * 34 + 8)
+            if order.count > 1 && search.isEmpty {
+                Text("Drag checked apps to reorder.").font(.caption).foregroundStyle(.secondary)
+            }
+            Divider()
+            HStack {
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Done") { save(order) }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(14)
+        .frame(width: 300)
+    }
+
+    private func row(_ app: (id: String, name: String, icon: NSImage), checked: Bool) -> some View {
+        HStack {
+            Toggle(isOn: Binding(get: { checked }, set: { enabled in
+                order.removeAll { $0 == app.id }
+                if enabled { order.append(app.id) }
+            })) {
+                HStack(spacing: 8) {
+                    Image(nsImage: app.icon).resizable().frame(width: 20, height: 20)
+                    Text(app.name).lineLimit(1)
+                }
+            }.toggleStyle(.checkbox)
+            Spacer()
+            if checked && search.isEmpty {
+                Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+@MainActor
+final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate {
+    let store: Store
+    let prefs: UserDefaults
+    let layout: MenuLayout
+    var selected: Set<String>
+    var hidden: Set<String>
+
+    init(prefs: UserDefaults, store: Store, layout: MenuLayout) {
+        self.prefs = prefs
+        self.store = store
+        self.layout = layout
+        selected = Set(prefs.stringArray(forKey: "selected") ?? [])
+        hidden = Set(prefs.stringArray(forKey: "restore") ?? [])
+        super.init()
+    }
+
+    var scoped: [URL] = []
+    var requestedFile: URL?
+    var picking = false
+    private let picker = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .utilityWindow],
+                                 backing: .buffered, defer: true)
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private struct Reveal {
+        let id: String
+        var expiry: Task<Void, Never>?
+        var deadline: ContinuousClock.Instant
+        var remaining: Duration = .zero
+    }
+    private var reveals: [Reveal] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        item.autosaveName = "Drawer"
+        picker.title = "IconDrawer"
+        picker.isReleasedWhenClosed = false
+        picker.level = .floating
+        item.button?.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Open IconDrawer")
+        item.button?.toolTip = "IconDrawer · Right-click to edit apps"
+        item.button?.target = self
+        item.button?.action = #selector(click)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        for (key, file) in [("bookmark", store.file), ("layoutBookmark", layout.file)] {
+            guard let data = prefs.data(forKey: key) else { continue }
+            var stale = false
+            if let url = try? URL(resolvingBookmarkData: data, options: [.withoutUI, .withSecurityScope],
+                                  relativeTo: nil, bookmarkDataIsStale: &stale), url.path == file.path,
+               url.startAccessingSecurityScopedResource() {
+                scoped.append(url)
+                if stale { remember(url, key: key) }
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(recover),
+            name: NSWorkspace.didWakeNotification, object: nil)
+        DispatchQueue.main.async { self.start() }
+    }
+
+    @objc func toggleLogin() {
+        if SMAppService.mainApp.status == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
+        } else {
+            setLogin(SMAppService.mainApp.status != .enabled)
+        }
+    }
+
+    private func setLogin(_ enabled: Bool) {
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("IconDrawer login error: %@", String(describing: error))
+            alert("Couldn’t update Open at Login. Check System Settings → General → Login Items & Extensions. " + error.localizedDescription)
+        }
+    }
+
+    var hasAccess: Bool { prefs.data(forKey: "bookmark") != nil }
+
+    func start() {
+        guard hasAccess else { welcome(); return }
+        recover()
+        guard retry == nil else { return }
+        if selected.isEmpty { editApps() }
+    }
+
+    @objc func welcome() {
+        guard !picking else { return }
+        let guide = NSAlert()
+        guide.messageText = "Choose what stays in your menu bar"
+        guide.informativeText = """
+        Hide selected app icons, then use the arrow to bring one back for ten seconds.
+
+        Choose the Control Center preferences file to let IconDrawer read the app list and change icon visibility. The file can contain other settings. Your choices stay on this Mac.
+
+        No Accessibility or Screen Recording access. You can enable precise placement separately later.
+        """
+        guide.addButton(withTitle: "Choose File…")
+        guide.addButton(withTitle: "Later")
+        guide.addButton(withTitle: "Quit")
+        NSApp.activate(ignoringOtherApps: true)
+        picking = true
+        let response = guide.runModal()
+        picking = false
+        if response == .alertFirstButtonReturn { pick() }
+        if response == .alertThirdButtonReturn { quit() }
+    }
+
+    private var retry: Task<Void, Never>?
+
+    @objc func recover() {
+        retry?.cancel()
+        retry = nil
+        guard hasAccess, !selected.isEmpty || !hidden.isEmpty else { return }
+        if applyHidden(selected.subtracting(reveals.map(\.id)), silent: true) {
+            item.button?.toolTip = "IconDrawer · Right-click to edit apps"
+            return
+        }
+        item.button?.toolTip = "IconDrawer · Menu bar unavailable. Retrying automatically."
+        retry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            self?.recover()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openDropdown()
+        return false
+    }
+
+    private var topRight: NSPoint {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main!
+        let edge = screen.auxiliaryTopRightArea?.minY ?? (screen.frame.maxY - NSStatusBar.system.thickness)
+        return NSPoint(x: screen.frame.maxX - 12, y: edge - 4)
+    }
+
+    func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
+        url.hasDirectoryPath || url.standardizedFileURL == requestedFile?.standardizedFileURL
+    }
+
+    func requestFile(_ file: URL, key: String, message: String) -> Bool {
+        guard !picking else { return false }
+        picking = true
+        requestedFile = file
+        defer { picking = false; requestedFile = nil }
+        let panel = NSOpenPanel()
+        panel.delegate = self
+        panel.directoryURL = file.deletingLastPathComponent()
+        panel.nameFieldStringValue = file.lastPathComponent
+        panel.message = message
+        panel.prompt = "Allow"
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url,
+              url.standardizedFileURL == file.standardizedFileURL else { return false }
+        guard remember(url, key: key) else {
+            alert("Couldn’t save file access. Try choosing the file again.")
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    private func remember(_ url: URL, key: String) -> Bool {
+        guard let data = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) else { return false }
+        prefs.set(data, forKey: key)
+        return true
+    }
+
+    var placementEnabled: Bool { prefs.data(forKey: "layoutBookmark") != nil }
+
+    @objc func forgetAccess() {
+        let confirm = NSAlert()
+        confirm.messageText = "Restore icons and forget file access?"
+        confirm.informativeText = "IconDrawer will clear the app list and saved file references, then quit. Saved positions and Open at Login stay unchanged."
+        confirm.addButton(withTitle: "Cancel")
+        confirm.addButton(withTitle: "Restore and Quit")
+        guard confirm.runModal() == .alertSecondButtonReturn else { return }
+        guard hidden.isEmpty || applyHidden([]) else { return }
+        cancelReveals(except: [])
+        selected.removeAll()
+        for key in ["selected", "order", "bookmark", "layoutBookmark", "restore"] {
+            prefs.removeObject(forKey: key)
+        }
+        quit()
+    }
+
+    @objc func pickLayout() {
+        if placementEnabled {
+            prefs.removeObject(forKey: "layoutBookmark")
+            scoped.filter { $0 == layout.file }.forEach { $0.stopAccessingSecurityScopedResource() }
+            scoped.removeAll { $0 == layout.file }
+            return
+        }
+        guard requestFile(layout.file, key: "layoutBookmark",
+                          message: "Optional: choose com.apple.MenuBar.plist to save icon positions beside the arrow. macOS keeps these positions after quitting.") else { return }
+        if layout.read() == nil {
+            prefs.removeObject(forKey: "layoutBookmark")
+            alert("No saved layout found. Command-drag an icon in the menu bar, then try again. Standard placement is still available.")
+        }
+    }
+
+    @objc func pick() {
+        guard requestFile(store.file, key: "bookmark",
+                          message: "Choose group.com.apple.controlcenter.plist so IconDrawer can switch selected icons on and off.") else { return }
+        guard (try? AppList(store.read())) != nil else {
+            alert("Couldn’t read a compatible app list. Use the arrow to retry setup.")
+            return
+        }
+        start()
+    }
+
+    func alert(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "IconDrawer"
+        alert.informativeText = message
+        alert.runModal()
+    }
+
+    @objc func click() {
+        if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
+            editApps()
+        } else {
+            openDropdown()
+        }
+    }
+
+    func openDropdown() {
+        if picking { NSApp.activate(ignoringOtherApps: true); return }
+        if picker.isVisible { picker.makeKeyAndOrderFront(nil); return }
+        if retry != nil { recover() }
+        let menu = dropdown()
+        if let button = item.button {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
+        }
+    }
+
+    func dropdown() -> NSMenu {
+        let menu = NSMenu()
+        menu.minimumWidth = 200
+        menu.showsStateColumn = false
+        @discardableResult
+        func add(_ title: String, _ action: Selector?) -> NSMenuItem {
+            let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            entry.target = self
+            return entry
+        }
+        if retry != nil {
+            menu.addItem(.sectionHeader(title: "Menu bar unavailable · Retrying"))
+            add("Retry Now", #selector(recover))
+            menu.addItem(.separator())
+        }
+        if !hasAccess {
+            add("Set Up IconDrawer…", #selector(welcome))
+        } else if let list = try? AppList(store.read()) {
+            let apps = drawerApps(list)
+            if !apps.isEmpty {
+                menu.addItem(.sectionHeader(title: "Show up to 2 · 10s each"))
+                for app in apps {
+                    let row = add(app.name, #selector(reveal(_:)))
+                    row.representedObject = app.id
+                    row.image = app.icon
+                    row.preferredImageVisibility = .visible
+                    if reveals.contains(where: { $0.id == app.id && $0.expiry == nil }) {
+                        row.action = #selector(togglePause(_:))
+                        row.toolTip = "Resume auto-hide"
+                    } else {
+                        row.toolTip = "Show up to two icons at once. Select again to restart the timer."
+                    }
+                }
+                menu.addItem(.separator())
+                for app in apps {
+                    guard let active = reveals.first(where: { $0.id == app.id }) else { continue }
+                    let paused = active.expiry == nil
+                    let row = add((paused ? "Resume " : "Pause ") + app.name, #selector(togglePause(_:)))
+                    row.image = NSImage(systemSymbolName: paused ? "play" : "pause", accessibilityDescription: nil)
+                    row.preferredImageVisibility = .visible
+                    row.representedObject = app.id
+                    row.toolTip = paused ? "Resume auto-hide" : "Keep this icon visible"
+                }
+            }
+            let manageItem = add("Manage Apps", nil)
+            manageItem.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
+            manageItem.preferredImageVisibility = .visible
+            let available = availableApps(list)
+            if available.isEmpty {
+                manageItem.title = "Manage Apps…"
+                manageItem.action = #selector(editApps)
+            } else {
+                let manage = NSMenu()
+                manage.showsStateColumn = false
+                manage.addItem(withTitle: "Edit Selection…", action: #selector(editApps), keyEquivalent: "").target = self
+                manage.addItem(.separator())
+                manage.addItem(.sectionHeader(title: "Quick Add"))
+                for app in available {
+                    let row = manage.addItem(withTitle: app.name, action: #selector(addApp(_:)), keyEquivalent: "")
+                    row.target = self
+                    row.representedObject = app.id
+                    row.image = app.icon
+                    row.preferredImageVisibility = .visible
+                }
+                manageItem.submenu = manage
+            }
+
+        } else { add("Choose Menu Bar File…", #selector(pick)) }
+
+        let options = NSMenu()
+        let login = options.addItem(withTitle: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
+        login.target = self
+        switch SMAppService.mainApp.status {
+        case .enabled: login.state = .on
+        case .requiresApproval: login.title = "Approve Open at Login…"
+        default: break
+        }
+        if hasAccess {
+            let placement = options.addItem(withTitle: placementEnabled ? "Place Beside Arrow" : "Place Beside Arrow…",
+                                            action: #selector(pickLayout), keyEquivalent: "")
+            placement.target = self
+            placement.state = placementEnabled ? .on : .off
+            options.addItem(withTitle: "Forget File Access…", action: #selector(forgetAccess), keyEquivalent: "").target = self
+        }
+        options.addItem(.separator())
+        options.addItem(withTitle: "Quit IconDrawer", action: #selector(quit), keyEquivalent: "").target = self
+        let settings = add("IconDrawer", nil)
+        settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        settings.preferredImageVisibility = .visible
+        settings.submenu = options
+        return menu
+    }
+
+    @objc func reveal(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, selected.contains(id) else { return }
+        if reveals.contains(where: { $0.id == id && $0.expiry == nil }) { return }
+        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let edge = screen.flatMap { display -> Double? in
+            guard let button = item.button, let window = button.window else { return nil }
+            let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
+            guard display.frame.intersects(frame), frame.width > 0 else { return nil }
+            return display.frame.maxX - frame.maxX
+        }
+        show(id, width: screen?.auxiliaryTopRightArea?.width, edge: edge)
+    }
+
+    func show(_ id: String, width: CGFloat?, edge: Double?) {
+        let positions = placementEnabled ? layout.read() : nil
+        if placementEnabled && positions == nil {
+            alert("Saved layout access is unavailable. Turn Place Beside Arrow off to use standard placement, or turn it off and on to choose the file again.")
+            return
+        }
+        let candidates = reveals.filter { $0.id != id }
+        let paused = candidates.filter { $0.expiry == nil }
+        var other = (paused.first ?? candidates.last)?.id
+        if let existing = other, !MenuLayout.fits([id, existing], width: width, edge: edge, positions: positions) {
+            other = nil
+        }
+        guard paused.count <= 1, paused.isEmpty || other != nil else {
+            alert("Resume a paused icon before showing another.")
+            return
+        }
+        if hidden.contains(id) {
+            guard MenuLayout.fits([id], width: width, edge: edge, positions: positions) else {
+                alert("Can’t confirm space beside the notch. Command-drag the drawer arrow closer to the clock.")
+                return
+            }
+            if positions != nil, let edge {
+                do { try layout.place(id, beside: other, edge: edge) }
+                catch {
+                    if width != nil { alert("Couldn’t verify placement beside the notch."); return }
+                    alert("Couldn’t save the new position. This icon will use its current location.")
+                }
+            }
+        }
+        let visible = Set([id, other].compactMap { $0 })
+        guard applyHidden(selected.subtracting(visible)) else { return }
+        cancelReveals(except: other.map { [$0] } ?? [])
+        schedule(id, for: .seconds(10))
+    }
+
+    @objc func togglePause(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let i = reveals.firstIndex(where: { $0.id == id }) else { return }
+        if let task = reveals[i].expiry {
+            task.cancel()
+            reveals[i].expiry = nil
+            reveals[i].remaining = max(.zero, ContinuousClock.now.duration(to: reveals[i].deadline))
+        } else {
+            let paused = reveals.remove(at: i)
+            schedule(id, for: paused.remaining)
+        }
+    }
+
+    private func schedule(_ id: String, for duration: Duration) {
+        let deadline = ContinuousClock.now.advanced(by: duration)
+        let expiry = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.reveals.removeAll { $0.id == id }
+            self.recover()
+        }
+        reveals.append(Reveal(id: id, expiry: expiry, deadline: deadline))
+    }
+
+    private func cancelReveals(except retained: Set<String>) {
+        reveals.removeAll { reveal in
+            guard !retained.contains(reveal.id) else { return false }
+            reveal.expiry?.cancel()
+            return true
+        }
+    }
+
+    private func entries(_ list: AppList, ids: Set<String>) -> [(id: String, name: String, icon: NSImage)] {
+        list.indices.keys.filter { ids.contains($0) }.compactMap { id -> (String, String, NSImage)? in
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+                    ?? NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.bundleURL,
+                  FileManager.default.fileExists(atPath: url.path) else { return nil }
+            let icon = NSWorkspace.shared.icon(forFile: url.path)
+            icon.size = NSSize(width: 18, height: 18)
+            return (id, url.deletingPathExtension().lastPathComponent, icon)
+        }.sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
+    }
+
+    private func drawerApps(_ list: AppList) -> [(id: String, name: String, icon: NSImage)] {
+        let order = prefs.stringArray(forKey: "order") ?? []
+        return entries(list, ids: selected).sorted {
+            (order.firstIndex(of: $0.id) ?? Int.max) < (order.firstIndex(of: $1.id) ?? Int.max)
+        }
+    }
+
+    private func availableApps(_ list: AppList) -> [(id: String, name: String, icon: NSImage)] {
+        let ids = Set(list.indices.keys.filter { list.visible($0) && !selected.contains($0) })
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        return entries(list, ids: ids.intersection(running)) + entries(list, ids: ids.subtracting(running))
+    }
+
+    @objc func addApp(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        guard !selected.contains(id), let list = try? AppList(store.read()) else { return }
+        let saved = prefs.stringArray(forKey: "order") ?? []
+        let order = saved.isEmpty ? drawerApps(list).map(\.id) : saved
+        saveSelection(selected.union([id]), order: order + [id])
+    }
+
+    func saveSelection(_ ids: Set<String>, order: [String] = []) {
+        guard applyHidden(ids.subtracting(reveals.map(\.id))) else { return }
+        cancelReveals(except: ids)
+        selected = ids
+        prefs.set(Array(ids), forKey: "selected")
+        prefs.set(order, forKey: "order")
+        picker.close()
+    }
+
+    @objc func editApps() {
+        guard hasAccess else { welcome(); return }
+        if picker.isVisible { picker.makeKeyAndOrderFront(nil); return }
+        guard let list = try? AppList(store.read()) else { pick(); return }
+        let current = drawerApps(list)
+        let apps = current + availableApps(list)
+        let content = NSHostingController(rootView: AppPicker(
+            apps: apps, order: current.map(\.id),
+            save: { self.saveSelection(Set($0), order: $0) },
+            cancel: { self.picker.close() }
+        ))
+        picker.contentViewController = content
+        picker.setContentSize(content.view.fittingSize)
+        var origin = topRight
+        origin.x -= picker.frame.width
+        picker.setFrameTopLeftPoint(origin)
+        NSApp.activate(ignoringOtherApps: true)
+        picker.makeKeyAndOrderFront(nil)
+    }
+
+    func journal(_ ids: Set<String>) {
+        hidden = ids
+        prefs.set(Array(ids), forKey: "restore")
+        prefs.synchronize()
+    }
+
+    func applyHidden(_ ids: Set<String>, silent: Bool = false) -> Bool {
+        do {
+            let original = try store.read()
+            var list = try AppList(original)
+            // Leave the recovery journal intact if macOS changes its storage format.
+            guard !list.indices.isEmpty || (ids.isEmpty && hidden.isEmpty) else {
+                throw CocoaError(.propertyListReadCorrupt)
+            }
+            let missing = hidden.union(ids).subtracting(list.indices.keys)
+            guard !missing.contains(where: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }) else {
+                throw CocoaError(.propertyListReadCorrupt)
+            }
+            let restored = list.set(hidden.subtracting(ids), visible: true)
+            let added = list.set(ids, visible: false)
+            let next = hidden.intersection(ids).union(added)
+            if !restored.isEmpty || !added.isEmpty {
+                let updated = try list.encoded()
+                // Keep both sets recoverable until the single write has been verified.
+                journal(hidden.union(added))
+                try store.write(updated, replacing: original)
+            }
+            journal(next)
+            return true
+        } catch {
+            if silent { return false }
+            alert("Couldn’t confirm the change. Click the IconDrawer arrow to retry. You can also restore icons in System Settings → Menu Bar → Allow in the Menu Bar.")
+            return false
+        }
+    }
+
+    @objc func quit() { NSApp.terminate(nil) }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        retry?.cancel()
+        cancelReveals(except: [])
+        if hasAccess && !hidden.isEmpty { _ = applyHidden([]) }
+        // If access is lost, retain the journal for the next launch without blocking logout.
+        return .terminateNow
+    }
+}
