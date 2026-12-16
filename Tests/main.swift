@@ -76,12 +76,15 @@ Task { @MainActor in
     precondition(mark.tiffRepresentation != nil)
     let placements = options.item(withTitle: "Placement")!.submenu!
     precondition(placements.item(withTitle: "Left of IconDrawer")?.state == .on)
-    let targets = ["module:Weather": 300.0, "module:Battery": 220.0, "module:UserSwitcher": 340.0,
+    let targets = ["module:WeatherMenu": 300.0, "module:Battery": 220.0, "module:UserSwitcher": 340.0,
                    "module:Sound": 219.5, MenuLayout.drawerKey: 440.0]
     let list = try AppList(store.read())
     let choices = delegate.placementMenu(targets, list: list)
     precondition(choices.item(withTitle: "Profile Switcher") != nil)
-    let battery = choices.item(withTitle: "Battery")!.submenu!.item(withTitle: "Right of Battery")!
+    for group in choices.items.dropFirst(2) {
+        precondition(group.submenu?.items.map(\.title) == ["Left", "Right"])
+    }
+    let battery = choices.item(withTitle: "Battery")!.submenu!.item(withTitle: "Right")!
     delegate.setPlacement(battery)
     let saved = IconDrawer(prefs: prefs, store: store, layout: layout)
     let right = saved.placement(targets, edge: 460)
@@ -93,7 +96,7 @@ Task { @MainActor in
     precondition(targets.allSatisfy { result[$0.key] == $0.value })
     let missing = saved.placement([MenuLayout.drawerKey: 440], edge: 460)
     precondition(missing.offset == 440 && !missing.right)
-    delegate.setPlacement(choices.item(withTitle: "Weather")!.submenu!.item(withTitle: "Left of Weather")!)
+    delegate.setPlacement(choices.item(withTitle: "Weather")!.submenu!.item(withTitle: "Left")!)
     let left = delegate.placement(targets, edge: 460)
     precondition(left.offset == 300 && !left.right)
     delegate.setPlacement(placements.items.first!)

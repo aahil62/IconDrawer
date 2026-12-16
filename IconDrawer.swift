@@ -517,7 +517,8 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     }
 
     private func placementTargets(_ positions: [String: Double], list: AppList) -> [(key: String, name: String)] {
-        let names = ["UserSwitcher": "Profile Switcher", "FastUserSwitching": "Profile Switcher",
+        let names = ["WeatherMenu": "Weather", "FocusModes": "Focus", "AudioVideoModule": "Audio & Video",
+                     "UserSwitcher": "Profile Switcher", "FastUserSwitching": "Profile Switcher",
                      "BentoBox-0": "Control Center", "WiFi": "Wi-Fi", "ScreenMirroring": "Screen Mirroring",
                      "NowPlaying": "Now Playing", "ScreenTime": "Screen Time"]
         let running = NSWorkspace.shared.runningApplications
@@ -557,7 +558,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             group.submenu = sides
             if current == target.key { group.state = .on }
             for side in ["Left", "Right"] {
-                let option = sides.addItem(withTitle: "\(side) of \(title)", action: #selector(setPlacement), keyEquivalent: "")
+                let option = sides.addItem(withTitle: side, action: #selector(setPlacement), keyEquivalent: "")
                 option.target = self
                 option.representedObject = target.key
                 option.tag = side == "Right" ? 1 : 0
