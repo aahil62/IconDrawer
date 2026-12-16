@@ -92,28 +92,25 @@ struct MenuLayout {
         return edge + 36 + Double(count) * 40 <= width
     }
 
-    static func placing(_ id: String, beside others: [String], edge: Double, in positions: [String: Double]) -> [String: Double]? {
+    // Slots are ordered nearest to farthest, independently of selection age.
+    static func placing(_ ids: [String], edge: Double, in positions: [String: Double]) -> [String: Double]? {
         guard edge.isFinite, edge >= 0, edge < 100_000 else { return nil }
-        let prefix = "status:\(id)::"
-        var keys = positions.keys.filter { $0.hasPrefix(prefix) }.sorted { positions[$0]! < positions[$1]! }
-        if keys.isEmpty { keys = [prefix + "Item-0"] }
-        // Larger distances from the right edge put items to the left.
-        let occupied = Set(others.flatMap { app in
-            positions.filter { $0.key.hasPrefix("status:\(app)::") }.values
-        })
         var result = positions
-        var position = edge + 1
-        for name in keys {
-            while occupied.contains(position) { position += 1 }
-            result[name] = position
-            position += 1
+        var offset = edge
+        for id in ids {
+            let prefix = "status:\(id)::"
+            var keys = positions.keys.filter { $0.hasPrefix(prefix) }.sorted { positions[$0]! < positions[$1]! }
+            if keys.isEmpty { keys = [prefix + "Item-0"] }
+            for key in keys {
+                offset += 1
+                result[key] = offset
+            }
         }
         return result
     }
 
-    func place(_ id: String, beside others: [String], edge: Double) throws {
-        guard let original = read() else { throw CocoaError(.fileReadNoPermission) }
-        guard let updated = Self.placing(id, beside: others, edge: edge, in: original) else { throw CocoaError(.fileNoSuchFile) }
+    func place(_ ids: [String], edge: Double, original: [String: Double]) throws {
+        guard let updated = Self.placing(ids, edge: edge, in: original) else { throw CocoaError(.fileNoSuchFile) }
         guard updated != original else { return }
         guard read() == original else { throw CocoaError(.fileWriteFileExists) }
         CFPreferencesSetValue(key, updated as CFDictionary, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
@@ -188,6 +185,48 @@ struct AppPicker: View {
     }
 }
 
+// A native menu normally ends tracking when an item is selected. A hosted button
+// handles the click inside the row so the next app can be selected immediately.
+struct DrawerRow: View {
+    let name: String
+    let icon: NSImage
+    var paused: Bool?
+    let select: () -> Void
+    let toggle: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: select) {
+                HStack(spacing: 7) {
+                    Image(nsImage: icon).resizable().frame(width: 18, height: 18)
+                    Text(name).lineLimit(1)
+                    Spacer(minLength: 2)
+                    if paused != nil { Image(systemName: "checkmark").font(.caption.bold()) }
+                }
+                .contentShape(Rectangle())
+            }
+            if let paused {
+                Button(action: toggle) {
+                    Image(systemName: paused ? "play.fill" : "pause.fill")
+                        .font(.caption).frame(width: 24, height: 24).contentShape(Rectangle())
+                }
+                .help(paused ? "Resume auto-hide" : "Pause auto-hide")
+                .accessibilityLabel((paused ? "Resume " : "Pause ") + name)
+            }
+        }
+        .font(.system(size: NSFont.menuFont(ofSize: 0).pointSize))
+        .buttonStyle(.plain)
+        .foregroundStyle(hover ? Color.white : Color.primary)
+        .padding(.leading, 10).padding(.trailing, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(hover ? Color(nsColor: .selectedContentBackgroundColor) : .clear,
+                    in: RoundedRectangle(cornerRadius: 7))
+        .onHover { hover = $0 }
+        .padding(.horizontal, 5)
+    }
+}
+
 @MainActor
 final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMenuDelegate {
     let store: Store
@@ -213,11 +252,49 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private struct Reveal {
         let id: String
-        var expiry: Task<Void, Never>?
+        let slot: Int
+        var expiry: Timer?
         var deadline: ContinuousClock.Instant
         var remaining: Duration = .zero
     }
-    private var reveals: [Reveal] = []
+    private var reveals: [Reveal] = [] {
+        didSet {
+            for row in item.menu?.items ?? [] {
+                guard let id = row.representedObject as? String,
+                      let view = row.view as? NSHostingView<DrawerRow> else { continue }
+                view.rootView.paused = pauseState(id)
+            }
+        }
+    }
+
+    private func pauseState(_ id: String) -> Bool? {
+        reveals.first { $0.id == id }.map { $0.expiry == nil }
+    }
+
+    private var exitTimer: Timer?
+    private func watchForExit() {
+        guard item.menu != nil, exitTimer == nil else { return }
+        outsideTicks = 0
+        let timer = Timer(timeInterval: 0.08, target: self, selector: #selector(checkPointer), userInfo: nil, repeats: true)
+        exitTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private var outsideTicks = 0
+    @objc private func checkPointer() {
+        guard let menu = item.menu, let window = menu.items.compactMap({ $0.view?.window }).first else {
+            exitTimer?.invalidate()
+            exitTimer = nil
+            return
+        }
+        let point = NSEvent.mouseLocation
+        let inside = window.frame.insetBy(dx: -3, dy: -3).contains(point)
+            || item.button?.window?.frame.contains(point) == true
+            || menu.highlightedItem?.submenu != nil
+        outsideTicks = inside ? 0 : outsideTicks + 1
+        if outsideTicks >= 2 { menu.cancelTracking() }
+    }
+
     private let delays = [3, 5, 10, 15, 20, 30, 45, 60, 120]
     var delay: Int {
         let saved = prefs.integer(forKey: "hideSeconds")
@@ -458,7 +535,11 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
 
     func menuDidClose(_ menu: NSMenu) {
         // Restore direct right-click access to the picker between presentations.
-        if item.menu === menu { item.menu = nil }
+        if item.menu === menu {
+            exitTimer?.invalidate()
+            exitTimer = nil
+            item.menu = nil
+        }
     }
 
     func dropdown() -> NSMenu {
@@ -485,25 +566,22 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
                 for app in apps {
                     let row = add(app.name, #selector(reveal(_:)))
                     row.representedObject = app.id
-                    row.image = app.icon
-                    row.preferredImageVisibility = .visible
-                    if reveals.contains(where: { $0.id == app.id && $0.expiry == nil }) {
-                        row.action = #selector(togglePause(_:))
-                        row.toolTip = "Resume auto-hide"
-                    } else {
-                        row.toolTip = "Select again to restart the timer."
-                    }
+                    let content = DrawerRow(name: app.name, icon: app.icon, paused: pauseState(app.id),
+                        select: { [weak self, weak row] in
+                            guard let self, let row else { return }
+                            self.watchForExit()
+                            self.reveal(row)
+                        }, toggle: { [weak self, weak row] in
+                            guard let self, let row else { return }
+                            self.watchForExit()
+                            self.togglePause(row)
+                        })
+                    let view = NSHostingView(rootView: content)
+                    view.frame = NSRect(x: 0, y: 0, width: 242, height: 28)
+                    view.autoresizingMask = [.width]
+                    row.view = view
                 }
                 menu.addItem(.separator())
-                for app in apps {
-                    guard let active = reveals.first(where: { $0.id == app.id }) else { continue }
-                    let paused = active.expiry == nil
-                    let row = add((paused ? "Resume " : "Pause ") + app.name, #selector(togglePause(_:)))
-                    row.image = NSImage(systemSymbolName: paused ? "play" : "pause", accessibilityDescription: nil)
-                    row.preferredImageVisibility = .visible
-                    row.representedObject = app.id
-                    row.toolTip = paused ? "Resume auto-hide" : "Keep this icon visible"
-                }
             }
             let manageItem = add("Manage Apps", nil)
             manageItem.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
@@ -598,7 +676,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     @objc func reveal(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String, selected.contains(id) else { return }
         if reveals.contains(where: { $0.id == id && $0.expiry == nil }) { return }
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let screen = item.button?.window?.screen ?? NSScreen.main
         let edge = screen.flatMap { display -> Double? in
             guard let button = item.button, let window = button.window else { return nil }
             let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
@@ -614,67 +692,76 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             alert("Saved layout access is unavailable. Turn Show Icons Next to IconDrawer off to use standard placement, or turn it off and on to choose the file again.")
             return
         }
-        guard MenuLayout.fits([id], width: width, edge: edge, positions: positions) else {
-            alert("Can’t confirm space beside the notch. Command-drag the ID icon closer to the clock.")
+        if let index = reveals.firstIndex(where: { $0.id == id }) {
+            guard reveals[index].expiry != nil else { return }
+            restart(index, for: .seconds(delay))
             return
         }
-        let candidates = reveals.filter { $0.id != id }
-        var others = candidates.filter { $0.expiry == nil }.map(\.id)
-        guard others.count < limit,
-              MenuLayout.fits(others + [id], width: width, edge: edge, positions: positions) else {
-            alert("Resume a paused app before showing another.")
-            return
-        }
-        for active in candidates.reversed() where active.expiry != nil {
-            if others.count == limit - 1 { break }
-            if MenuLayout.fits(others + [id, active.id], width: width, edge: edge, positions: positions) {
-                others.append(active.id)
+        var next = reveals
+        let slot: Int
+        if next.count >= limit {
+            guard let victim = next.firstIndex(where: { $0.expiry != nil }) else {
+                alert("Resume a paused app before showing another.")
+                return
             }
+            slot = next.remove(at: victim).slot
+        } else {
+            let used = Set(next.map(\.slot))
+            slot = (0...next.count).first { !used.contains($0) }!
         }
-        if hidden.contains(id) {
-            if positions != nil, let edge {
-                do { try layout.place(id, beside: others, edge: edge) }
-                catch {
-                    if width != nil { alert("Couldn’t verify placement beside the notch."); return }
-                    alert("Couldn’t save the new position. This icon will use its current location.")
-                }
-            }
+        next.append(Reveal(id: id, slot: slot, deadline: .now))
+        let ordered = next.sorted { $0.slot < $1.slot }.map(\.id)
+        let anchor = positions?["status:org.icondrawer.IconDrawer::Drawer"] ?? edge
+        if let positions {
+            guard let anchor else { alert("Couldn’t locate the ID icon on this display."); return }
+            do { try layout.place(ordered, edge: anchor, original: positions) }
+            catch { alert("Couldn’t save icon positions. Please retry."); return }
         }
-        let visible = Set(others + [id])
+        // Notch width is an estimate. Never discard an app on that basis.
+        let fits = MenuLayout.fits(ordered, width: width, edge: edge, positions: positions)
+        item.button?.toolTip = fits ? "IconDrawer · Right-click to edit apps"
+            : "Space is tight. Command-drag ID closer to the clock to make room."
+        let visible = Set(ordered)
         guard applyHidden(selected.subtracting(visible)) else { return }
-        cancelReveals(except: Set(others))
-        schedule(id, for: .seconds(delay))
+        cancelReveals(except: visible)
+        reveals = next
+        restart(reveals.count - 1, for: .seconds(delay))
     }
 
     @objc func togglePause(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
               let i = reveals.firstIndex(where: { $0.id == id }) else { return }
         if let task = reveals[i].expiry {
-            task.cancel()
+            task.invalidate()
             reveals[i].expiry = nil
             reveals[i].remaining = max(.zero, ContinuousClock.now.duration(to: reveals[i].deadline))
         } else {
-            let paused = reveals.remove(at: i)
-            schedule(id, for: paused.remaining)
+            restart(i, for: reveals[i].remaining)
         }
     }
 
-    private func schedule(_ id: String, for duration: Duration) {
-        let deadline = ContinuousClock.now.advanced(by: duration)
-        let expiry = Task { [weak self] in
-            do { try await Task.sleep(until: deadline, clock: .continuous) }
-            catch { return }
-            guard let self, !Task.isCancelled else { return }
-            self.reveals.removeAll { $0.id == id }
-            self.recover()
+    private func restart(_ index: Int, for duration: Duration) {
+        reveals[index].expiry?.invalidate()
+        reveals[index].deadline = ContinuousClock.now.advanced(by: duration)
+        let id = reveals[index].id
+        let parts = duration.components
+        let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+        let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.reveals.removeAll { $0.id == id }
+                self.recover()
+            }
         }
-        reveals.append(Reveal(id: id, expiry: expiry, deadline: deadline))
+        reveals[index].expiry = timer
+        // Keep each deadline running while AppKit tracks the open dropdown.
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func cancelReveals(except retained: Set<String>) {
         reveals.removeAll { reveal in
             guard !retained.contains(reveal.id) else { return false }
-            reveal.expiry?.cancel()
+            reveal.expiry?.invalidate()
             return true
         }
     }
