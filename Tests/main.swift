@@ -79,6 +79,8 @@ Task { @MainActor in
     let targets = ["module:WeatherMenu": 300.0, "module:Battery": 220.0, "module:UserSwitcher": 340.0,
                    "module:Sound": 219.5, MenuLayout.drawerKey: 440.0]
     let list = try AppList(store.read())
+    precondition(list.quickAddIDs(selected: ["b"], running: ["a", "b", "off", "unknown"]) == ["a"])
+    print("Quick Add excludes stopped, selected, disabled and unknown apps")
     let choices = delegate.placementMenu(targets, list: list)
     precondition(choices.item(withTitle: "Profile Switcher") != nil)
     for group in choices.items.dropFirst(2) {
@@ -146,8 +148,23 @@ Task { @MainActor in
     precondition(delegate.applyHidden(delegate.selected))
     try verify([])
     print("Validation, concurrent change, selection, relaunch and recovery passed")
+    // Turning off an active reveal in Menu Bar Controls must release its slot.
+    show("a")
+    let enabled = try store.read()
+    var external = try AppList(enabled)
+    precondition(external.set(["a"], visible: false) == ["a"])
+    try store.write(external.encoded(), replacing: enabled)
+    try await Task.sleep(for: .seconds(3))
+    try verify([])
     show("a")
     try verify(["a"])
+    let pinned = NSMenuItem()
+    pinned.representedObject = "a"
+    delegate.togglePause(pinned)
+    try store.write(external.encoded(), replacing: store.read())
+    show("a")
+    try verify(["a"])
+    print("External hide and re-reveal for timed and paused apps passed")
     @MainActor func offset(_ id: String) -> Double? { layout.read()?["status:\(id)::Item-0"] }
     precondition(offset("a") == 441)
     show("b")

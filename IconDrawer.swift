@@ -30,6 +30,10 @@ struct AppList {
         return row["isAllowed"] as? Bool == true
     }
 
+    func quickAddIDs(selected: Set<String>, running: Set<String>) -> Set<String> {
+        running.subtracting(selected).filter { visible($0) }
+    }
+
     mutating func set(_ ids: Set<String>, visible: Bool) -> Set<String> {
         var changes = Set<String>()
         for id in ids {
@@ -434,10 +438,16 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
 
     @objc private func checkVisibility() {
         guard retry == nil, !picking, hasAccess, hasLayoutAccess, !selected.isEmpty else { return }
-        let expectedHidden = selected.subtracting(reveals.map(\.id))
-        guard !expectedHidden.isEmpty else { return }
         guard let list = try? AppList(store.read()) else { recover(); return }
+        reconcileReveals(list)
+        let expectedHidden = selected.subtracting(reveals.map(\.id))
         if expectedHidden.contains(where: { list.visible($0) }) { recover() }
+    }
+
+    private func reconcileReveals(_ list: AppList) {
+        // Menu Bar Controls can switch off a timed or paused icon independently.
+        let active = Set(reveals.map(\.id).filter { list.visible($0) })
+        if active.count != reveals.count { cancelReveals(except: active) }
     }
 
     @objc func recover() {
@@ -671,6 +681,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         } else if positions == nil {
             add("Choose Menu Bar Layout File…", #selector(pickLayout))
         } else if let list = try? AppList(store.read()), let positions {
+            reconcileReveals(list)
             placementOptions = placementMenu(positions, list: list)
             let apps = drawerApps(list)
             if !apps.isEmpty {
@@ -698,7 +709,8 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             let manageItem = add("Manage Apps", nil)
             manageItem.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
             manageItem.preferredImageVisibility = .visible
-            let available = availableApps(list)
+            let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            let available = entries(list, ids: list.quickAddIDs(selected: selected, running: running))
             if available.isEmpty {
                 manageItem.title = "Manage Apps…"
                 manageItem.action = #selector(editApps)
@@ -785,7 +797,6 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
 
     @objc func reveal(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String, selected.contains(id) else { return }
-        if reveals.contains(where: { $0.id == id && $0.expiry == nil }) { return }
         let screen = item.button?.window?.screen ?? NSScreen.main
         let edge = screen.flatMap { display -> Double? in
             guard let button = item.button, let window = button.window else { return nil }
@@ -801,6 +812,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             alert("Choose the Menu Bar layout file from ID to place your icons.")
             return
         }
+        if !reveals.isEmpty, let list = try? AppList(store.read()) { reconcileReveals(list) }
         if let index = reveals.firstIndex(where: { $0.id == id }) {
             guard reveals[index].expiry != nil else { return }
             restart(index, for: .seconds(delay))
@@ -829,7 +841,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         item.button?.toolTip = fits ? "IconDrawer · Right-click to edit apps"
             : "Space is tight. Choose a placement closer to the clock."
         let visible = Set(ordered)
-        guard applyHidden(selected.subtracting(visible)) else { return }
+        guard applyHidden(selected.subtracting(visible), revealing: id) else { return }
         cancelReveals(except: visible)
         reveals = next
         restart(reveals.count - 1, for: .seconds(delay))
@@ -942,7 +954,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         prefs.synchronize()
     }
 
-    func applyHidden(_ ids: Set<String>, silent: Bool = false) -> Bool {
+    func applyHidden(_ ids: Set<String>, revealing id: String? = nil, silent: Bool = false) -> Bool {
         do {
             let original = try store.read()
             var list = try AppList(original)
@@ -954,7 +966,15 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             guard !missing.contains(where: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }) else {
                 throw CocoaError(.propertyListReadCorrupt)
             }
-            let restored = list.set(hidden.subtracting(ids), visible: true)
+            var restore = hidden.subtracting(ids)
+            // A user can explicitly reveal an app hidden by Menu Bar Controls.
+            if let id {
+                guard selected.contains(id), list.indices[id] != nil else {
+                    throw CocoaError(.propertyListReadCorrupt)
+                }
+                restore.insert(id)
+            }
+            let restored = list.set(restore, visible: true)
             let added = list.set(ids, visible: false)
             let next = hidden.intersection(ids).union(added)
             if !restored.isEmpty || !added.isEmpty {
@@ -967,7 +987,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             return true
         } catch {
             if silent { return false }
-            alert("Couldn’t confirm the change. Click the ID icon to retry. You can also restore icons in System Settings → Menu Bar → Allow in the Menu Bar.")
+            alert("Couldn’t confirm the change. Click the ID icon to retry. You can also restore icons in System Settings → Menu Bar → Menu Bar Controls.")
             return false
         }
     }
