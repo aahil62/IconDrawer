@@ -137,7 +137,7 @@ struct MenuLayout {
 }
 
 struct AppPicker: View {
-    let apps: [(id: String, name: String, icon: NSImage)]
+    var apps: [(id: String, name: String, icon: NSImage)]
     @State var order: [String]
     @State private var search = ""
     let save: ([String]) -> Void
@@ -168,6 +168,9 @@ struct AppPicker: View {
                 }
             }
             .listStyle(.plain)
+            .onChange(of: apps.map(\.id)) { _, ids in
+                order.removeAll { !ids.contains($0) }
+            }
             .frame(height: CGFloat(max(1, min(apps.count, 11))) * 34 + 8)
             if order.count > 1 && search.isEmpty {
                 Text("Drag checked apps to reorder.").font(.caption).foregroundStyle(.secondary)
@@ -437,17 +440,30 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     private var visibilityTimer: Timer?
 
     @objc private func checkVisibility() {
-        guard retry == nil, !picking, hasAccess, hasLayoutAccess, !selected.isEmpty else { return }
+        guard retry == nil, !picking, hasAccess, hasLayoutAccess, !selected.isEmpty || picker.isVisible else { return }
         guard let list = try? AppList(store.read()) else { recover(); return }
-        reconcileReveals(list)
+        reconcileSelection(list)
+        if picker.isVisible, let controller = picker.contentViewController as? NSHostingController<AppPicker> {
+            let ids = Set(list.indices.keys.filter { selected.contains($0) || list.visible($0) })
+            if ids != pickerIDs {
+                pickerIDs = ids
+                controller.rootView.apps = drawerApps(list) + availableApps(list)
+            }
+        }
         let expectedHidden = selected.subtracting(reveals.map(\.id))
         if expectedHidden.contains(where: { list.visible($0) }) { recover() }
     }
 
-    private func reconcileReveals(_ list: AppList) {
-        // Menu Bar Controls can switch off a timed or paused icon independently.
-        let active = Set(reveals.map(\.id).filter { list.visible($0) })
-        if active.count != reveals.count { cancelReveals(except: active) }
+    private func reconcileSelection(_ list: AppList) {
+        // Only our own hides are in the restore journal. Leave unknown entries alone.
+        let disabled = selected.subtracting(hidden).filter { list.indices[$0] != nil && !list.visible($0) }
+        guard !disabled.isEmpty else { return }
+        selected.subtract(disabled)
+        cancelReveals(except: selected)
+        prefs.set(Array(selected), forKey: "selected")
+        let order = prefs.stringArray(forKey: "order") ?? []
+        prefs.set(order.filter { selected.contains($0) }, forKey: "order")
+        item.menu?.cancelTracking()
     }
 
     @objc func recover() {
@@ -459,6 +475,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             cancelReveals(except: [])
             return
         }
+        if let list = try? AppList(store.read()) { reconcileSelection(list) }
         if applyHidden(selected.subtracting(reveals.map(\.id)), silent: true) {
             item.button?.toolTip = "IconDrawer · Right-click to edit apps"
             return
@@ -681,7 +698,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         } else if positions == nil {
             add("Choose Menu Bar Layout File…", #selector(pickLayout))
         } else if let list = try? AppList(store.read()), let positions {
-            reconcileReveals(list)
+            reconcileSelection(list)
             placementOptions = placementMenu(positions, list: list)
             let apps = drawerApps(list)
             if !apps.isEmpty {
@@ -812,7 +829,9 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             alert("Choose the Menu Bar layout file from ID to place your icons.")
             return
         }
-        if !reveals.isEmpty, let list = try? AppList(store.read()) { reconcileReveals(list) }
+        guard let list = try? AppList(store.read()) else { recover(); return }
+        reconcileSelection(list)
+        guard selected.contains(id), list.indices[id] != nil else { return }
         if let index = reveals.firstIndex(where: { $0.id == id }) {
             guard reveals[index].expiry != nil else { return }
             restart(index, for: .seconds(delay))
@@ -841,7 +860,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         item.button?.toolTip = fits ? "IconDrawer · Right-click to edit apps"
             : "Space is tight. Choose a placement closer to the clock."
         let visible = Set(ordered)
-        guard applyHidden(selected.subtracting(visible), revealing: id) else { return }
+        guard applyHidden(selected.subtracting(visible)) else { return }
         cancelReveals(except: visible)
         reveals = next
         restart(reveals.count - 1, for: .seconds(delay))
@@ -911,7 +930,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
 
     @objc func addApp(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
-        guard !selected.contains(id), let list = try? AppList(store.read()) else { return }
+        guard !selected.contains(id), let list = try? AppList(store.read()), list.visible(id) else { return }
         let saved = prefs.stringArray(forKey: "order") ?? []
         let order = saved.isEmpty ? drawerApps(list).map(\.id) : saved
         saveSelection(selected.union([id]), order: order + [id])
@@ -919,19 +938,26 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
 
     func saveSelection(_ ids: Set<String>, order: [String] = []) {
         guard hasLayoutAccess, layout.read() != nil else { return }
+        guard let list = try? AppList(store.read()) else { recover(); return }
+        // Ignore a stale picker row if the app was switched off while editing.
+        let ids = ids.filter { hidden.contains($0) || list.visible($0) }
         guard applyHidden(ids.subtracting(reveals.map(\.id))) else { return }
         cancelReveals(except: ids)
         selected = ids
         prefs.set(Array(ids), forKey: "selected")
-        prefs.set(order, forKey: "order")
+        prefs.set(order.filter { ids.contains($0) }, forKey: "order")
         picker.close()
     }
+
+    private var pickerIDs: Set<String> = []
 
     @objc func editApps() {
         guard hasAccess else { welcome(); return }
         guard hasLayoutAccess, layout.read() != nil else { pickLayout(); return }
         if picker.isVisible { picker.makeKeyAndOrderFront(nil); return }
         guard let list = try? AppList(store.read()) else { pick(); return }
+        reconcileSelection(list)
+        pickerIDs = Set(list.indices.keys.filter { selected.contains($0) || list.visible($0) })
         let current = drawerApps(list)
         let apps = current + availableApps(list)
         let content = NSHostingController(rootView: AppPicker(
@@ -954,7 +980,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         prefs.synchronize()
     }
 
-    func applyHidden(_ ids: Set<String>, revealing id: String? = nil, silent: Bool = false) -> Bool {
+    func applyHidden(_ ids: Set<String>, silent: Bool = false) -> Bool {
         do {
             let original = try store.read()
             var list = try AppList(original)
@@ -966,15 +992,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             guard !missing.contains(where: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }) else {
                 throw CocoaError(.propertyListReadCorrupt)
             }
-            var restore = hidden.subtracting(ids)
-            // A user can explicitly reveal an app hidden by Menu Bar Controls.
-            if let id {
-                guard selected.contains(id), list.indices[id] != nil else {
-                    throw CocoaError(.propertyListReadCorrupt)
-                }
-                restore.insert(id)
-            }
-            let restored = list.set(restore, visible: true)
+            let restored = list.set(hidden.subtracting(ids), visible: true)
             let added = list.set(ids, visible: false)
             let next = hidden.intersection(ids).union(added)
             if !restored.isEmpty || !added.isEmpty {
