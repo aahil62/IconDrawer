@@ -65,9 +65,9 @@ Task { @MainActor in
     precondition(MenuLayout.placing(["a"], edge: .nan, in: [:]) == nil)
     print("Fresh preferences and required layout access passed")
     let menu = delegate.dropdown()
-    let manage = menu.items.first { $0.title.hasPrefix("Manage Apps") }!
+    let manage = menu.item(withTitle: "Manage Apps…")!
     precondition(manage.image != nil && manage.preferredImageVisibility == .visible)
-    precondition(manage.action == #selector(IconDrawer.editApps) || manage.submenu?.items.first?.action == #selector(IconDrawer.editApps))
+    precondition(manage.submenu == nil && manage.action == #selector(IconDrawer.editApps) && manage.target === delegate)
     let options = menu.item(withTitle: "IconDrawer")!.submenu!
     precondition(options.items.first?.action == #selector(IconDrawer.toggleLogin))
     precondition(options.items.last?.action == #selector(IconDrawer.quit))
@@ -79,8 +79,6 @@ Task { @MainActor in
     let targets = ["module:WeatherMenu": 300.0, "module:Battery": 220.0, "module:UserSwitcher": 340.0,
                    "module:Sound": 219.5, MenuLayout.drawerKey: 440.0]
     let list = try AppList(store.read())
-    precondition(list.quickAddIDs(selected: ["b"], running: ["a", "b", "off", "unknown"]) == ["a"])
-    print("Quick Add excludes stopped, selected, disabled and unknown apps")
     let choices = delegate.placementMenu(targets, list: list)
     precondition(choices.item(withTitle: "Profile Switcher") != nil)
     for group in choices.items.dropFirst(2) {
@@ -123,10 +121,7 @@ Task { @MainActor in
     precondition(!MenuLayout.fits(["a"], width: 562, edge: nil, positions: nil))
     precondition(MenuLayout.fits(["a","b"], width: 562, edge: 440, positions: layout.read()))
     delegate.saveSelection(["a", "b"], order: ["b", "a"])
-    let extra = NSMenuItem()
-    extra.representedObject = "c"
-    delegate.addApp(extra)
-    delegate.addApp(extra)
+    delegate.saveSelection(["a", "b", "c"], order: ["b", "a", "c"])
     let relaunched = IconDrawer(prefs: prefs, store: store, layout: layout)
     precondition(relaunched.selected == ["a", "b", "c"])
     precondition(relaunched.hidden == relaunched.selected)
@@ -160,24 +155,22 @@ Task { @MainActor in
     precondition(delegate.selected == ["b", "c"])
     precondition(prefs.stringArray(forKey: "order") == ["b", "c"])
     precondition(IconDrawer(prefs: prefs, store: store, layout: layout).selected == ["b", "c"])
-    extra.representedObject = "a"
-    delegate.addApp(extra)
     delegate.saveSelection(["a", "b", "c"], order: ["b", "a", "c"])
     precondition(delegate.selected == ["b", "c"])
     try store.write(enabled, replacing: disabled)
-    let allowed = try AppList(store.read())
-    precondition(allowed.quickAddIDs(selected: delegate.selected, running: ["a"]) == ["a"])
-    delegate.addApp(extra)
+    delegate.saveSelection(["a", "b", "c"], order: ["b", "c", "a"])
     try verify([])
     precondition(delegate.selected == ["a", "b", "c"])
     show("a")
-    delegate.togglePause(extra)
+    let pinned = NSMenuItem()
+    pinned.representedObject = "a"
+    delegate.togglePause(pinned)
     try store.write(disabled, replacing: store.read())
     _ = delegate.dropdown()
     precondition(delegate.selected == ["b", "c"])
     try verify([])
     try store.write(enabled, replacing: disabled)
-    delegate.addApp(extra)
+    delegate.saveSelection(["a", "b", "c"], order: ["b", "c", "a"])
     show("a")
     try verify(["a"])
     print("Menu Bar Controls off, stale edits, re-enable, timed and paused removal passed")

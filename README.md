@@ -17,7 +17,7 @@ Keep a few Mac menu bar apps out of sight until you need them. Click the ID icon
 - Choose **IconDrawer → Auto-Hide After** to set the delay for new reveals from 3 to 120 seconds. Each app has its own timer.
 - Choose **IconDrawer → Visible Apps** to set the maximum number shown at once. The default is two. Reducing the limit hides the oldest unpaused apps first. When the limit is full, a new app takes the oldest unpaused app’s slot.
 - Select several apps without reopening the drawer. A checkmark shows which apps are revealed. Use the pause or play control beside a checked app to pause or resume its timer. Move out of the drawer to dismiss it.
-- Right-click the ID icon to choose several apps or drag checked rows into order. **Quick Add** lists running apps that macOS allows in the menu bar and that are outside the drawer. **Edit Selection** also lists enabled apps that are currently closed. An enabled app can run without drawing an icon.
+- Choose **Manage Apps…** or right-click ID. Check apps to add them, uncheck to remove them, and drag checked rows to reorder. Click **Done** to save.
 - Reveal apps to the left of ID by default, or choose either side of another menu bar item.
 - No account, analytics, network client, Accessibility permission or Screen Recording permission.
 
@@ -51,7 +51,7 @@ This is a preview for macOS 27. The code uses two undocumented preference format
 
 Notch detection estimates room using the chosen position and an allowance per icon. macOS controls final layout. Wide items, multiple displays and changes to the active screen can affect placement. If space looks tight, the ID tooltip suggests moving ID closer to the clock. The estimate does not reduce your chosen limit.
 
-Every two seconds, IconDrawer checks whether macOS has re-enabled a selected icon that should be hidden. It hides that icon again and leaves other timed and paused reveals alone. Turning a revealed app off in **System Settings → Menu Bar → Menu Bar Controls** removes it from the drawer and the picker. To do this for an icon already hidden by IconDrawer, reveal it first. Turning it back on in macOS makes it available in **Edit Selection** without selecting it for you. This checks the saved setting only. If macOS draws an icon while reporting it as hidden, the check cannot detect it. Remove an app from the drawer before enabling it permanently in System Settings.
+Every two seconds, IconDrawer checks whether macOS has re-enabled a selected icon that should be hidden. It hides that icon again and leaves other timed and paused reveals alone. Turning a revealed app off in **System Settings → Menu Bar → Menu Bar Controls** removes it from the drawer and the picker. To do this for an icon already hidden by IconDrawer, reveal it first. Turning it back on in macOS makes it available in **Manage Apps…** without selecting it for you. This checks the saved setting only. If macOS draws an icon while reporting it as hidden, the check cannot detect it. Remove an app from the drawer before enabling it permanently in System Settings.
 
 After a temporary app-list read failure, the app keeps its recovery list and retries every 30 seconds. If access is lost, reopen the ID icon to choose the file again. Quit normally to restore the visibility of items IconDrawer hid. If a crash or system update leaves an icon hidden, use **System Settings → Menu Bar → Menu Bar Controls**. Command-drag an icon to change its saved position.
 

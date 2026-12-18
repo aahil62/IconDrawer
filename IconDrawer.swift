@@ -30,10 +30,6 @@ struct AppList {
         return row["isAllowed"] as? Bool == true
     }
 
-    func quickAddIDs(selected: Set<String>, running: Set<String>) -> Set<String> {
-        running.subtracting(selected).filter { visible($0) }
-    }
-
     mutating func set(_ ids: Set<String>, visible: Bool) -> Set<String> {
         var changes = Set<String>()
         for id in ids {
@@ -723,30 +719,9 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
                 }
                 menu.addItem(.separator())
             }
-            let manageItem = add("Manage Apps", nil)
+            let manageItem = add("Manage Apps…", #selector(editApps))
             manageItem.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
             manageItem.preferredImageVisibility = .visible
-            let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
-            let available = entries(list, ids: list.quickAddIDs(selected: selected, running: running))
-            if available.isEmpty {
-                manageItem.title = "Manage Apps…"
-                manageItem.action = #selector(editApps)
-            } else {
-                let manage = NSMenu()
-                manage.showsStateColumn = false
-                manage.addItem(withTitle: "Edit Selection…", action: #selector(editApps), keyEquivalent: "").target = self
-                manage.addItem(.separator())
-                manage.addItem(.sectionHeader(title: "Quick Add"))
-                for app in available {
-                    let row = manage.addItem(withTitle: app.name, action: #selector(addApp(_:)), keyEquivalent: "")
-                    row.target = self
-                    row.representedObject = app.id
-                    row.image = app.icon
-                    row.preferredImageVisibility = .visible
-                }
-                manageItem.submenu = manage
-            }
-
         } else { add("Choose Menu Bar File…", #selector(pick)) }
 
         let options = NSMenu()
@@ -926,14 +901,6 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         let ids = Set(list.indices.keys.filter { list.visible($0) && !selected.contains($0) })
         let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
         return entries(list, ids: ids.intersection(running)) + entries(list, ids: ids.subtracting(running))
-    }
-
-    @objc func addApp(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        guard !selected.contains(id), let list = try? AppList(store.read()), list.visible(id) else { return }
-        let saved = prefs.stringArray(forKey: "order") ?? []
-        let order = saved.isEmpty ? drawerApps(list).map(\.id) : saved
-        saveSelection(selected.union([id]), order: order + [id])
     }
 
     func saveSelection(_ ids: Set<String>, order: [String] = []) {
