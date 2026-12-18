@@ -30,6 +30,10 @@ struct AppList {
         return row["isAllowed"] as? Bool == true
     }
 
+    func pickerIDs(selected: Set<String>) -> Set<String> {
+        Set(indices.keys.filter { selected.contains($0) || visible($0) })
+    }
+
     mutating func set(_ ids: Set<String>, visible: Bool) -> Set<String> {
         var changes = Set<String>()
         for id in ids {
@@ -135,42 +139,54 @@ struct MenuLayout {
 struct AppPicker: View {
     var apps: [(id: String, name: String, icon: NSImage)]
     @State var order: [String]
+    var running: Set<String> = []
+    var active: [String: Bool] = [:]
     @State private var search = ""
     let save: ([String]) -> Void
     let cancel: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Apps in your drawer").font(.headline)
-            if apps.count > 8 {
+            Text("Manage Apps").font(.headline)
+            Text("Check an app to hide its icon until you need it. Uncheck it to allow it in the menu bar.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if apps.count > 8 || !search.isEmpty {
                 TextField("Find an app", text: $search)
                     .textFieldStyle(.roundedBorder)
             }
-            Divider()
             let matches = apps.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+            let checked = order.compactMap { id in matches.first { $0.id == id } }
+            let available = matches.filter { !order.contains($0.id) }
             List {
-                if matches.isEmpty { Text("No matching apps").foregroundStyle(.secondary) }
-                ForEach(order, id: \.self) { id in
-                    if let app = matches.first(where: { $0.id == id }) {
-                        row(app, checked: true)
+                if matches.isEmpty {
+                    Text(apps.isEmpty ? "No apps enabled" : "No matching apps").foregroundStyle(.secondary)
+                }
+                if !checked.isEmpty {
+                    Section("In Drawer") {
+                        ForEach(checked, id: \.id) { app in
+                            row(app, checked: true)
+                        }
+                        .onMove { offsets, destination in
+                            order.move(fromOffsets: offsets, toOffset: destination)
+                        }
+                        .moveDisabled(!search.isEmpty)
                     }
                 }
-                .onMove { offsets, destination in
-                    order.move(fromOffsets: offsets, toOffset: destination)
-                }
-                .moveDisabled(!search.isEmpty)
-                ForEach(matches.filter { !order.contains($0.id) }, id: \.id) { app in
-                    row(app, checked: false)
+                if !available.isEmpty {
+                    Section("Allowed in Menu Bar") {
+                        ForEach(available, id: \.id) { app in
+                            row(app, checked: false)
+                        }
+                    }
                 }
             }
             .listStyle(.plain)
             .onChange(of: apps.map(\.id)) { _, ids in
                 order.removeAll { !ids.contains($0) }
             }
-            .frame(height: CGFloat(max(1, min(apps.count, 11))) * 34 + 8)
-            if order.count > 1 && search.isEmpty {
-                Text("Drag checked apps to reorder.").font(.caption).foregroundStyle(.secondary)
-            }
+            .frame(height: CGFloat(max(1, min(apps.count, 10))) * 34 + 64)
+            Text("Missing an app? Turn it on in System Settings → Menu Bar → Menu Bar Controls.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack {
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
@@ -179,7 +195,7 @@ struct AppPicker: View {
             }
         }
         .padding(14)
-        .frame(width: 300)
+        .frame(width: 334)
     }
 
     private func row(_ app: (id: String, name: String, icon: NSImage), checked: Bool) -> some View {
@@ -194,6 +210,11 @@ struct AppPicker: View {
                 }
             }.toggleStyle(.checkbox)
             Spacer()
+            if !running.contains(app.id) {
+                Text("Not running").font(.caption).foregroundStyle(.secondary)
+            } else if checked, let paused = active[app.id] {
+                Text(paused ? "Auto-hide paused" : "Temporary").font(.caption).foregroundStyle(.secondary)
+            }
             if checked && search.isEmpty {
                 Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
             }
@@ -276,12 +297,19 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     }
     private var reveals: [Reveal] = [] {
         didSet {
+            if picker.isVisible, let controller = picker.contentViewController as? NSHostingController<AppPicker> {
+                controller.rootView.active = activeReveals
+            }
             for row in item.menu?.items ?? [] {
                 guard let id = row.representedObject as? String,
                       let view = row.view as? NSHostingView<DrawerRow> else { continue }
                 view.rootView.paused = pauseState(id)
             }
         }
+    }
+
+    private var activeReveals: [String: Bool] {
+        Dictionary(uniqueKeysWithValues: reveals.map { ($0.id, $0.expiry == nil) })
     }
 
     private func pauseState(_ id: String) -> Bool? {
@@ -440,10 +468,12 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         guard let list = try? AppList(store.read()) else { recover(); return }
         reconcileSelection(list)
         if picker.isVisible, let controller = picker.contentViewController as? NSHostingController<AppPicker> {
-            let ids = Set(list.indices.keys.filter { selected.contains($0) || list.visible($0) })
-            if ids != pickerIDs {
+            let ids = list.pickerIDs(selected: selected)
+            let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).intersection(ids)
+            if ids != pickerIDs || controller.rootView.running != running {
                 pickerIDs = ids
-                controller.rootView.apps = drawerApps(list) + availableApps(list)
+                controller.rootView.running = running
+                controller.rootView.apps = drawerApps(list) + availableApps(list, running: running)
             }
         }
         let expectedHidden = selected.subtracting(reveals.map(\.id))
@@ -897,9 +927,8 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         }
     }
 
-    private func availableApps(_ list: AppList) -> [(id: String, name: String, icon: NSImage)] {
-        let ids = Set(list.indices.keys.filter { list.visible($0) && !selected.contains($0) })
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+    private func availableApps(_ list: AppList, running: Set<String>) -> [(id: String, name: String, icon: NSImage)] {
+        let ids = list.pickerIDs(selected: selected).subtracting(selected)
         return entries(list, ids: ids.intersection(running)) + entries(list, ids: ids.subtracting(running))
     }
 
@@ -924,11 +953,12 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         if picker.isVisible { picker.makeKeyAndOrderFront(nil); return }
         guard let list = try? AppList(store.read()) else { pick(); return }
         reconcileSelection(list)
-        pickerIDs = Set(list.indices.keys.filter { selected.contains($0) || list.visible($0) })
+        pickerIDs = list.pickerIDs(selected: selected)
         let current = drawerApps(list)
-        let apps = current + availableApps(list)
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).intersection(pickerIDs)
+        let apps = current + availableApps(list, running: running)
         let content = NSHostingController(rootView: AppPicker(
-            apps: apps, order: current.map(\.id),
+            apps: apps, order: current.map(\.id), running: running, active: activeReveals,
             save: { self.saveSelection(Set($0), order: $0) },
             cancel: { self.picker.close() }
         ))
