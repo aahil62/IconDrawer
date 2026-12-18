@@ -683,7 +683,6 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
 
     func openDropdown() {
         if picking { NSApp.activate(ignoringOtherApps: true); return }
-        if picker.isVisible { picker.makeKeyAndOrderFront(nil); return }
         if retry != nil { recover() }
         guard item.menu == nil, let button = item.button else { return }
         // Let AppKit anchor the menu to the status item, including on secondary displays.
@@ -950,7 +949,11 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     @objc func editApps() {
         guard hasAccess else { welcome(); return }
         guard hasLayoutAccess, layout.read() != nil else { pickLayout(); return }
-        if picker.isVisible { picker.makeKeyAndOrderFront(nil); return }
+        if picker.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            picker.makeKeyAndOrderFront(nil)
+            return
+        }
         guard let list = try? AppList(store.read()) else { pick(); return }
         reconcileSelection(list)
         pickerIDs = list.pickerIDs(selected: selected)
