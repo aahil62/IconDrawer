@@ -103,7 +103,9 @@ Task { @MainActor in
     precondition(delegate.placement(targets, edge: 460).offset == 440)
     print("Left and right placement, tight spacing, persistence, fallback and default passed")
     precondition(options.item(withTitle: "Restore Icons and Reset Drawer…")?.action == #selector(IconDrawer.forgetAccess))
+    delegate.dismissDrawerMenu()
     print("Menu controls and template icon passed")
+    print("Drawer menu dismiss without an open menu passed")
     let broken = try data(["unknown"])
     do {
       _ = try AppList(broken)

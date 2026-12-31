@@ -328,8 +328,9 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     private var outsideTicks = 0
     @objc private func checkPointer() {
         guard let menu = item.menu, let window = menu.items.compactMap({ $0.view?.window }).first else {
-            exitTimer?.invalidate()
-            exitTimer = nil
+            // A vanished menu window can leave MenuBarAgent in menu tracking, which
+            // keeps the bar visible over full-screen apps until the process exits.
+            dismissDrawerMenu()
             return
         }
         let point = NSEvent.mouseLocation
@@ -337,7 +338,19 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             || item.button?.window?.frame.contains(point) == true
             || menu.highlightedItem?.submenu != nil
         outsideTicks = inside ? 0 : outsideTicks + 1
-        if outsideTicks >= 2 { menu.cancelTracking() }
+        if outsideTicks >= 2 { dismissDrawerMenu() }
+    }
+
+    func dismissDrawerMenu() {
+        exitTimer?.invalidate()
+        exitTimer = nil
+        guard let menu = item.menu else { return }
+        menu.cancelTracking()
+        if item.menu === menu { item.menu = nil }
+    }
+
+    @objc func spaceDidChange() {
+        dismissDrawerMenu()
     }
 
     private let delays = [3, 5, 10, 15, 20, 30, 45, 60, 120]
@@ -395,6 +408,8 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
         }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(recover),
             name: NSWorkspace.didWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(spaceDidChange),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         DispatchQueue.main.async { self.start() }
     }
 
