@@ -5,6 +5,7 @@ import SwiftUI
 struct DrawerRow: View {
     let name: String
     let icon: NSImage
+    var running = true
     var paused: Bool?
     let select: () -> Void
     let toggle: () -> Void
@@ -17,6 +18,7 @@ struct DrawerRow: View {
                     Image(nsImage: icon).resizable().frame(width: 18, height: 18)
                     Text(name).lineLimit(1)
                     Spacer(minLength: 2)
+                    if !running { Text("Not running").font(.caption).opacity(0.6) }
                     if paused != nil { Image(systemName: "checkmark").font(.caption.bold()) }
                 }
                 .contentShape(Rectangle())

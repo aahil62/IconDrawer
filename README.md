@@ -18,10 +18,11 @@ Keep a few Mac menu bar apps out of sight until you need them. Click the ID icon
 - Choose **IconDrawer → Visible Apps** to set the maximum number shown at once. The default is two. Reducing the limit hides the oldest unpaused apps first. When the limit is full, a new app takes the oldest unpaused app’s slot.
 - Select several apps without reopening the drawer. A checkmark shows which apps are revealed. Use the pause or play control beside a checked app to pause or resume its timer. Move out of the drawer to dismiss it.
 - Choose **Manage Apps…** or right-click ID. Check apps to add them, uncheck to remove them, and drag checked rows to reorder. Click **Done** to save.
+- An icon stays while its own menu or panel is open, then hides within about two seconds of closing.
 - Reveal apps to the left of ID by default, or choose either side of another menu bar item.
 - No account, analytics, network client, Accessibility permission or Screen Recording permission.
 
-<img src="docs/picker.png" width="300" alt="The native picker showing three checked apps with drag handles and one unchecked app">
+<img src="docs/picker.png" width="300" alt="The native picker with apps grouped as In Drawer, Allowed in Menu Bar and Off in macOS">
 
 *The actual picker rendered with sample data.*
 
@@ -49,13 +50,14 @@ Targets come from saved macOS positions. Apps in the drawer cannot serve as targ
 
 | Your choice | Manage Apps | Menu bar |
 | --- | --- | --- |
-| Turn on an unmanaged app in macOS | Unchecked under **Allowed in Menu Bar** | The app can show its icon when running |
+| Turn on an app outside the drawer in macOS | Unchecked under **Allowed in Menu Bar** | The app can show its icon when running |
 | Check an app and click Done | Checked under **In Drawer** | Hidden until you reveal it |
 | Reveal a checked app | Stays checked and shows **Temporary** or **Auto-hide paused** | Allowed until the timer expires or you resume auto-hide and the timer finishes |
 | Uncheck an app and click Done | Returns to **Allowed in Menu Bar** | The app can show its icon again |
-| Turn off an outside or revealed app in macOS | Removed from both groups | macOS should hide it |
+| Turn off an app outside the drawer in macOS | Unchecked under **Off in macOS** | Hidden |
+| Switch a drawer app on or off in macOS | Stays checked under **In Drawer** | Hidden again within about two seconds |
 
-To switch an app off completely, open **System Settings → Menu Bar → Menu Bar Controls**. IconDrawer uses the same Off switch for its own hides. If an icon is already hidden in the drawer, reveal it first, then switch it off in macOS. To keep a managed app outside permanently, uncheck it in **Manage Apps** and click **Done**.
+**For apps in the drawer, IconDrawer decides. For every other app, macOS decides.** Both use the same switch, so an app in the drawer reads as Off in **System Settings → Menu Bar → Menu Bar Controls**. To switch an app off completely, uncheck it in **Manage Apps**, click **Done**, then turn it off in macOS.
 
 ## Compatibility and recovery
 
@@ -63,10 +65,26 @@ This is a preview for macOS 27. The code uses two undocumented preference format
 
 Notch detection estimates room using the chosen position and an allowance per icon. macOS controls final layout. Wide items, multiple displays and changes to the active screen can affect placement. If space looks tight, the ID tooltip suggests moving ID closer to the clock. The estimate does not reduce your chosen limit.
 
-IconDrawer checks the saved switches every two seconds. It re-hides selected icons that become enabled outside a reveal. An app can be allowed without showing an icon. If macOS draws an icon while reporting it as hidden, IconDrawer cannot detect that discrepancy.
+IconDrawer checks the saved switches every two seconds. It re-hides drawer icons that become enabled outside a reveal. An app can be allowed without showing an icon. If macOS draws an icon while reporting it as hidden, IconDrawer cannot detect that discrepancy.
 
-After a temporary app-list read failure, the app keeps its recovery list and retries every 30 seconds. If access is lost, reopen the ID icon to choose the file again. Quit normally to restore the visibility of items IconDrawer hid. If a crash or system update leaves an icon hidden, use **System Settings → Menu Bar → Menu Bar Controls**. Command-drag an icon to change its saved position.
+After a temporary app-list read failure, the app keeps its recovery list and retries every 30 seconds. If access is lost, reopen the ID icon to choose the file again. Quit normally to show every drawer icon again. Logging out, restarting or shutting down keeps them hidden if Open at Login is on. With it off, they are restored so nothing stays hidden without IconDrawer. If a crash or system update leaves an icon hidden, use **System Settings → Menu Bar → Menu Bar Controls**. Command-drag an icon to change its saved position.
 
 To remove IconDrawer, disable Open at Login, then choose **IconDrawer → Restore Icons and Reset Drawer → Reset and Quit** and move the app to Trash. See [privacy details](PRIVACY.md) for what persists.
+
+## Code map
+
+| File | Contents |
+| --- | --- |
+| `Sources/TrackedApps.swift` | Reads and writes the macOS list of menu bar apps and their On/Off flags |
+| `Sources/MenuLayout.swift` | Saved icon positions and the placement math |
+| `Sources/Panels.swift` | Detects an app's open menu or panel, so its icon is not hidden underneath it |
+| `Sources/IconDrawer.swift` | App state, launch, the two-second check, hiding, recovery and quit |
+| `Sources/IconDrawer+Reveal.swift` | Timers, pause, limits and placement of revealed icons |
+| `Sources/IconDrawer+Menu.swift`, `DrawerRow.swift` | The ID icon and its menu |
+| `Sources/IconDrawer+Picker.swift`, `AppPicker.swift` | Manage Apps |
+| `Sources/IconDrawer+Setup.swift` | First launch, file access, Open at Login and reset |
+| `Tests/main.swift` | Independent test groups. `build.sh` runs them all at once |
+
+Every change to `applyHidden` must keep two rules: record a hide in the recovery list before writing it, and never hide an icon whose panel is open. See the [changelog](CHANGELOG.md) for why.
 
 [Release checks and known test gaps](docs/RELEASE.md) · [MIT license](LICENSE)

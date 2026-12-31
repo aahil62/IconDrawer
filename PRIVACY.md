@@ -1,6 +1,6 @@
-# Privacy in IconDrawer 1.4
+# Privacy in IconDrawer 1.5
 
-IconDrawer runs locally. Its runtime code contains no analytics, ads, accounts, update checks, crash-reporting service or network client. The app does not request Accessibility, Screen Recording, Input Monitoring, Full Disk Access, administrator rights or a system protection override. It uses its own menu button and the pointer location to identify the active display and dismiss the drawer when the pointer leaves after a selection. It does not install a global keyboard or mouse monitor.
+IconDrawer runs locally. Its runtime code contains no analytics, ads, accounts, update checks, crash-reporting service or network client. The app does not request Accessibility, Screen Recording, Input Monitoring, Full Disk Access, administrator rights or a system protection override. It uses its own menu button and the pointer location to identify the active display and dismiss the drawer when the pointer leaves after a selection. Before hiding a revealed icon, it checks the position and size of that app's on-screen windows to see whether its panel is still open. It does not read window titles or contents. It does not install a global keyboard or mouse monitor.
 
 ## What the app reads and changes
 

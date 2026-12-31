@@ -111,11 +111,12 @@ extension IconDrawer {
             placementOptions = placementMenu(positions, list: list)
             let apps = drawerApps(list)
             if !apps.isEmpty {
+                let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
                 menu.addItem(.sectionHeader(title: summary))
                 for app in apps {
                     let row = add(app.name, #selector(reveal(_:)))
                     row.representedObject = app.id
-                    let content = DrawerRow(name: app.name, icon: app.icon, paused: pauseState(app.id),
+                    let content = DrawerRow(name: app.name, icon: app.icon, running: running.contains(app.id), paused: pauseState(app.id),
                         select: { [weak self, weak row] in
                             guard let self, let row else { return }
                             self.watchForExit()

@@ -8,8 +8,9 @@ let app = NSApplication.shared
 // all at once. Usage: check <group>, or check --list
 let group = CommandLine.arguments.dropFirst().first ?? "--list"
 
-let suite = "IconDrawer.tests." + UUID().uuidString
-let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(suite)
+let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent("IconDrawer.tests." + UUID().uuidString)
+// Inside the temporary folder, so nothing is left in ~/Library/Preferences.
+let suite = root.appendingPathComponent("prefs").path
 let prefs = UserDefaults(suiteName: suite)!
 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
 let store = Store(file: root.appendingPathComponent("apps.plist"))
