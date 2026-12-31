@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1
+
+- **Drawer apps no longer show an icon while their switch is off.** macOS keeps a list of the icons each app's switch covers. When a helper inside an app draws an icon, that list can end up holding only the helper, so the app's own icon ignores the switch. IconDrawer now puts missing icons back on the list and checks again every two seconds. Seen with ChatGPT, and possible with any app that uses a helper.
+
 ## 1.5.0
 
 ### Fixed

@@ -275,6 +275,52 @@ let groups: [(name: String, run: @MainActor () async throws -> Void)] = [
     precondition(placed["status:docker::Item-0"] == nil && placed["status:local::Item-0"] == nil)
     print("Icons are placed under the name macOS files them")
   }),
+  ("parts", {
+    // "a" and its helper both draw icons, but macOS lists only the helper. "b" is listed properly.
+    func bundle(_ id: String) -> Record { ["bundle": ["_0": id]] }
+    func binary(_ path: String) -> Record { ["adhocBinary": ["_0": ["relative": path]]] }
+    let program = "file:///Applications/B%20App.app/Contents/MacOS/B%20App"
+    @MainActor func listed(_ id: String) throws -> [String] { try AppList(store.read()).owners(id) }
+    @MainActor func write(a: [Record], b: [Record]) throws {
+      let current = try store.read()
+      var list = try AppList(current)
+      for (id, locations) in [("a", a), ("b", b)] {
+        var row = list.rows[list.indices[id]!] as! Record
+        row["menuItemLocations"] = locations
+        list.rows[list.indices[id]!] = row
+      }
+      try store.write(list.encoded(), replacing: current)
+    }
+    try data(["TrailingItemPreferredPositions": [
+      anchor: 440.0, "module:Clock": 0.0, "status:a::Item-0": 300.0, "status:a.helper::Item-0": 310.0,
+      "status:B App::Item-0": 320.0, "status:off::Item-0": 330.0,
+    ]]).write(to: layout.file)
+    delegate.runningParts = { id in
+      switch id {
+      // The silent helper never drew an icon. "off" has its own switch.
+      case "a": ["a", "a.helper", "a.silent", "off"].map { Part(bundle: $0, binary: URL(string: "file:///A.app/\($0)-program")!) }
+      case "b": [Part(bundle: "b", binary: URL(string: program)!)]
+      default: []
+      }
+    }
+    try write(a: [bundle("a.helper")], b: [binary(program)])
+    launched()
+    var (a, b) = (try listed("a"), try listed("b"))
+    precondition(a == ["a.helper", "a"] && b == ["B App"], "a \(a) b \(b)")
+    let shown = try visible()
+    precondition(shown == [])
+    // Nothing is rewritten while the list is complete.
+    let settled = try store.read()
+    try await Task.sleep(for: .seconds(2.5))
+    let later = try store.read()
+    precondition(later == settled)
+    // macOS drops an entry when part of the app restarts.
+    try write(a: [bundle("a")], b: [])
+    try await Task.sleep(for: .seconds(2.5))
+    (a, b) = (try listed("a"), try listed("b"))
+    precondition(Set(a) == ["a", "a.helper"], "a \(a)")
+    print("The switch covers every icon an app draws, including its helpers' icons")
+  }),
   ("panels", {
     launched()
     delegate.changeDelay({ let item = NSMenuItem(); item.tag = 3; return item }())

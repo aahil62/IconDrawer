@@ -37,6 +37,28 @@ struct AppList {
         filed.first { $0.value.contains(owner) }?.key ?? owner
     }
 
+    /// Icons an app has drawn that its switch does not cover, in the form macOS files them.
+    func uncovered(_ id: String, parts: [Part], positions: [String: Double]) -> [Record] {
+        let listed = owners(id)
+        return parts.filter { $0.bundle == id || indices[$0.bundle] == nil }.flatMap { part -> [Record] in
+            let forms: [(name: String, location: Record)] = [
+                (part.bundle, ["bundle": ["_0": part.bundle]]),
+                (part.binary.lastPathComponent, ["adhocBinary": ["_0": ["relative": part.binary.absoluteString]]]),
+            ]
+            return forms.filter { form in
+                !listed.contains(form.name) && !MenuLayout.keys([form.name], in: positions).isEmpty
+            }.map(\.location)
+        }
+    }
+
+    mutating func cover(_ id: String, _ locations: [Record]) {
+        guard let i = indices[id], var row = rows[i] as? Record else { return }
+        let all = (row["menuItemLocations"] as? [Record] ?? []) + locations
+        row["menuItemLocations"] = all
+        rows[i] = row
+        filed[id] = all.compactMap(Self.owner)
+    }
+
     private static func owner(_ location: Record) -> String? {
         if let bundle = location["bundle"] as? Record { return bundle["_0"] as? String }
         let binary = (location["adhocBinary"] as? Record)?["_0"] as? Record

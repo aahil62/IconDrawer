@@ -13,6 +13,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     /// The panels each revealed app already had on screen before its icon came back.
     private var ownPanels: [String: Set<Int>] = [:]
     var openPanels: @MainActor (Set<String>) -> Set<Int> = Panels.open
+    var runningParts: @MainActor (String) -> [Part] = Part.running
 
     init(prefs: UserDefaults, store: Store, layout: MenuLayout) {
         self.prefs = prefs
@@ -122,7 +123,19 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             }
         }
         let expectedHidden = selected.subtracting(reveals.map(\.id))
-        if expectedHidden.contains(where: { list.indices[$0] != nil && (list.visible($0) || !hidden.contains($0)) }) { recover() }
+        if expectedHidden.contains(where: { list.indices[$0] != nil && (list.visible($0) || !hidden.contains($0)) })
+            || !uncoveredIcons(expectedHidden, list).isEmpty { recover() }
+    }
+
+    /// Icons that would stay in the menu bar because macOS left them off their app's switch.
+    private func uncoveredIcons(_ ids: Set<String>, _ list: AppList) -> [String: [Record]] {
+        guard let positions = layout.read() else { return [:] }
+        var result: [String: [Record]] = [:]
+        for id in ids where list.indices[id] != nil {
+            let locations = list.uncovered(id, parts: runningParts(id), positions: positions)
+            if !locations.isEmpty { result[id] = locations }
+        }
+        return result
     }
 
     /// An app in the drawer belongs to IconDrawer, whichever way macOS switches it. If macOS turned
@@ -183,13 +196,15 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
                 return !openPanels(Set([id] + list.owners(id))).isSubset(of: before)
             }
             let hiding = ids.subtracting(busy)
+            let uncovered = uncoveredIcons(hiding, list)
+            for (id, locations) in uncovered { list.cover(id, locations) }
             let restored = list.set(hidden.subtracting(ids), visible: true)
             let added = list.set(hiding, visible: false)
             // Everything in the drawer is ours to restore, including apps that were already off.
             let next = hiding.filter { list.indices[$0] != nil || hidden.contains($0) }
             for id in added { ownPanels[id] = nil }
             for id in restored { ownPanels[id] = openPanels(Set([id] + list.owners(id))) }
-            if !restored.isEmpty || !added.isEmpty {
+            if !restored.isEmpty || !added.isEmpty || !uncovered.isEmpty {
                 let updated = try list.encoded()
                 // Keep both sets recoverable until the single write has been verified.
                 journal(hidden.union(added))

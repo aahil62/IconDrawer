@@ -30,6 +30,7 @@ docs              guide, privacy, development and release notes
 | `App/main.swift` | Entry point |
 | `MenuBar/TrackedApps.swift` | Reads and writes the macOS list of menu bar apps and their On/Off flags |
 | `MenuBar/MenuLayout.swift` | Saved icon positions and the placement math |
+| `MenuBar/Parts.swift` | Finds an app's running helpers, so its switch covers all of its icons |
 | `MenuBar/Panels.swift` | Detects an app's open menu or panel, so its icon is not hidden underneath it |
 | `UI/IconDrawer+Menu.swift`, `UI/DrawerRow.swift` | The ID icon and its menu |
 | `UI/IconDrawer+Picker.swift`, `UI/AppPicker.swift` | Manage Apps |

@@ -6,7 +6,7 @@ IconDrawer runs locally. Its runtime code contains no analytics, ads, accounts, 
 
 | Choice | Data and purpose |
 | --- | --- |
-| Choose File | Reads the list of tracked apps in `group.com.apple.controlcenter.plist`. Changes the `isAllowed` flags inside `trackedApplications` for icons it manages. The entire encoded array is written back. |
+| Choose File | Reads the list of tracked apps in `group.com.apple.controlcenter.plist`. Changes the `isAllowed` flags inside `trackedApplications` for icons it manages. If an app's own icon or a helper's icon is missing from the list its switch covers, adds it to that app's `menuItemLocations`. The entire encoded array is written back. |
 | Placement | Required. Reads and writes the `TrailingItemPreferredPositions` dictionary in `com.apple.MenuBar.plist`. Positions can persist after the app quits. |
 | Manage Apps | Uses macOS workspace information to find names, icons, installed paths and running apps. |
 | Open at Login | Optional. Registers the app with macOS through Service Management. |

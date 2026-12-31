@@ -30,7 +30,7 @@ This is a preview for macOS 27. The code uses two undocumented preference format
 
 Notch detection estimates room using the chosen position and an allowance per icon. macOS controls final layout. Wide items, multiple displays and changes to the active screen can affect placement. If space looks tight, the ID tooltip suggests moving ID closer to the clock. The estimate does not reduce your chosen limit.
 
-IconDrawer checks the saved switches every two seconds. It re-hides drawer icons that become enabled outside a reveal. An app can be allowed without showing an icon. If macOS draws an icon while reporting it as hidden, IconDrawer cannot detect that discrepancy.
+IconDrawer checks the saved switches every two seconds. It re-hides drawer icons that become enabled outside a reveal. An app can be allowed without showing an icon. macOS can leave an icon off its app's switch when the app uses a helper, so the icon shows while the switch is off. For drawer apps, IconDrawer corrects this within about two seconds.
 
 ## Recovery
 
