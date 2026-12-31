@@ -14,7 +14,7 @@ fi
 security find-identity -v -p codesigning | grep -F "\"$SIGN_IDENTITY\"" >/dev/null
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+version=$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)
 name="IconDrawer-$version-arm64.zip"
 app="$stage/IconDrawer.app"
 bash build.sh "$stage"

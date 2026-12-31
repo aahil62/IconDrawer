@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 repo=${1:?Pass the GitHub owner/repository}
 zip=${2:?Pass the final notarized ZIP}
 [[ "$repo" =~ ^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$ ]] || exit 2
-version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+version=$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)
 file="IconDrawer-$version-arm64.zip"
 [[ "$(basename "$zip")" == "$file" && -s "$zip" ]] || exit 2
 hash=$(shasum -a 256 "$zip" | cut -d ' ' -f 1)

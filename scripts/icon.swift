@@ -39,4 +39,4 @@ bowl.appendArc(withCenter: NSPoint(x: 474, y: 725), radius: 24, startAngle: 180,
 bowl.close()
 bowl.fill()
 NSGraphicsContext.restoreGraphicsState()
-try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "IconDrawer.png"))
+try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "Resources/IconDrawer.png"))
