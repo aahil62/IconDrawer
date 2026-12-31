@@ -5,6 +5,7 @@ typealias Record = [String: Any]
 struct AppList {
     var rows: [Any]
     var indices: [String: Int] = [:]
+    private var filed: [String: [String]] = [:]
 
     init(_ data: Data) throws {
         let object = try PropertyListSerialization.propertyList(from: data, format: nil)
@@ -15,21 +16,36 @@ struct AppList {
         for i in stride(from: 0, to: array.count, by: 2) {
             guard let key = array[i] as? Record,
                   let bundle = key["bundle"] as? Record,
-                  let id = bundle["_0"] as? String,
-                  !id.hasPrefix("com.apple."), id != Bundle.main.bundleIdentifier,
+                  let id = bundle["_0"] as? String, !id.hasPrefix("com.apple."),
                   let entry = array[i+1] as? Record, entry["isAllowed"] is Bool else { continue }
+            filed[id] = (entry["menuItemLocations"] as? [Record])?.compactMap(Self.owner)
+            guard id != Bundle.main.bundleIdentifier else { continue }
             guard indices[id] == nil else { throw CocoaError(.propertyListReadCorrupt) }
             indices[id] = i+1
         }
     }
 
+    /// The names macOS files an app's icon positions under. Usually its bundle identifier, but
+    /// it can be a helper's, and for an ad hoc signed app it is the executable's name.
+    func owners(_ id: String) -> [String] {
+        guard let owners = filed[id], !owners.isEmpty else { return [id] }
+        return owners
+    }
+
+    /// The app whose icon macOS files under this name.
+    func app(filedUnder owner: String) -> String {
+        filed.first { $0.value.contains(owner) }?.key ?? owner
+    }
+
+    private static func owner(_ location: Record) -> String? {
+        if let bundle = location["bundle"] as? Record { return bundle["_0"] as? String }
+        let binary = (location["adhocBinary"] as? Record)?["_0"] as? Record
+        return (binary?["relative"] as? String).flatMap { URL(string: $0)?.lastPathComponent }
+    }
+
     func visible(_ id: String) -> Bool {
         guard let i = indices[id], let row = rows[i] as? Record else { return false }
         return row["isAllowed"] as? Bool == true
-    }
-
-    func pickerIDs(selected: Set<String>) -> Set<String> {
-        Set(indices.keys.filter { selected.contains($0) || visible($0) })
     }
 
     mutating func set(_ ids: Set<String>, visible: Bool) -> Set<String> {

@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 @MainActor
@@ -9,6 +10,9 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     var selected: Set<String>
 
     var hidden: Set<String>
+    /// The panels each revealed app already had on screen before its icon came back.
+    private var ownPanels: [String: Set<Int>] = [:]
+    var openPanels: @MainActor (Set<String>) -> Set<Int> = Panels.open
 
     init(prefs: UserDefaults, store: Store, layout: MenuLayout) {
         self.prefs = prefs
@@ -106,10 +110,11 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     @objc private func checkVisibility() {
         guard retry == nil, !picking, hasAccess, hasLayoutAccess, !selected.isEmpty || picker.isVisible else { return }
         guard let list = try? AppList(store.read()) else { recover(); return }
-        reconcileSelection(list)
+        dropSwitchedOffReveals(list)
         if picker.isVisible, let controller = picker.contentViewController as? NSHostingController<AppPicker> {
-            let ids = list.pickerIDs(selected: selected)
+            let ids = Set(list.indices.keys)
             let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).intersection(ids)
+            if controller.rootView.off != switchedOff(list) { controller.rootView.off = switchedOff(list) }
             if ids != pickerIDs || controller.rootView.running != running {
                 pickerIDs = ids
                 controller.rootView.running = running
@@ -117,19 +122,16 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             }
         }
         let expectedHidden = selected.subtracting(reveals.map(\.id))
-        if expectedHidden.contains(where: { list.visible($0) }) { recover() }
+        if expectedHidden.contains(where: { list.indices[$0] != nil && (list.visible($0) || !hidden.contains($0)) }) { recover() }
     }
 
-    func reconcileSelection(_ list: AppList) {
-        // Only our own hides are in the restore journal. Leave unknown entries alone.
-        let disabled = selected.subtracting(hidden).filter { list.indices[$0] != nil && !list.visible($0) }
-        guard !disabled.isEmpty else { return }
-        selected.subtract(disabled)
-        cancelReveals(except: selected)
-        prefs.set(Array(selected), forKey: "selected")
-        let order = prefs.stringArray(forKey: "order") ?? []
-        prefs.set(order.filter { selected.contains($0) }, forKey: "order")
-        item.menu?.cancelTracking()
+    /// An app in the drawer belongs to IconDrawer, whichever way macOS switches it. If macOS turned
+    /// a revealed icon off, it is simply back in the drawer.
+    func dropSwitchedOffReveals(_ list: AppList) {
+        let off = reveals.map(\.id).filter { !list.visible($0) }
+        guard !off.isEmpty else { return }
+        journal(hidden.union(off))
+        cancelReveals(except: Set(reveals.map(\.id)).subtracting(off))
     }
 
     @objc func recover() {
@@ -141,7 +143,7 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             cancelReveals(except: [])
             return
         }
-        if let list = try? AppList(store.read()) { reconcileSelection(list) }
+        if let list = try? AppList(store.read()) { dropSwitchedOffReveals(list) }
         if applyHidden(selected.subtracting(reveals.map(\.id)), silent: true) {
             item.button?.toolTip = "IconDrawer · Right-click to edit apps"
             return
@@ -174,13 +176,19 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
             guard !list.indices.isEmpty || (ids.isEmpty && hidden.isEmpty) else {
                 throw CocoaError(.propertyListReadCorrupt)
             }
-            let missing = hidden.union(ids).subtracting(list.indices.keys)
-            guard !missing.contains(where: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }) else {
-                throw CocoaError(.propertyListReadCorrupt)
+            // Hiding an icon while its panel is open leaves the menu bar stuck over full-screen
+            // apps. Leave it for now. checkVisibility hides it once the panel has closed.
+            let busy = ids.filter { id in
+                guard list.visible(id), let before = ownPanels[id] else { return false }
+                return !openPanels(Set([id] + list.owners(id))).isSubset(of: before)
             }
+            let hiding = ids.subtracting(busy)
             let restored = list.set(hidden.subtracting(ids), visible: true)
-            let added = list.set(ids, visible: false)
-            let next = hidden.intersection(ids).union(added)
+            let added = list.set(hiding, visible: false)
+            // Everything in the drawer is ours to restore, including apps that were already off.
+            let next = hiding.filter { list.indices[$0] != nil || hidden.contains($0) }
+            for id in added { ownPanels[id] = nil }
+            for id in restored { ownPanels[id] = openPanels(Set([id] + list.owners(id))) }
             if !restored.isEmpty || !added.isEmpty {
                 let updated = try list.encoded()
                 // Keep both sets recoverable until the single write has been verified.
@@ -197,12 +205,26 @@ final class IconDrawer: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate
     }
 
 
+    /// Logging out is not quitting. Icons stay in the drawer if IconDrawer will be back at login.
+    static func keepsIconsHidden(quitReason: OSType?, opensAtLogin: Bool) -> Bool {
+        let ending = [kAELogOut, kAEReallyLogOut, kAERestart, kAEShutDown, kAEShowRestartDialog, kAEShowShutdownDialog]
+        return opensAtLogin && ending.contains { quitReason == OSType($0) }
+    }
+
+    private var quitReason: OSType? {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let reason = AEKeyword(kAEQuitReason)
+        return (event?.attributeDescriptor(forKeyword: reason) ?? event?.paramDescriptor(forKeyword: reason))?.enumCodeValue
+    }
+
     @objc func quit() { NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         visibilityTimer?.invalidate()
         retry?.cancel()
         cancelReveals(except: [])
-        if hasAccess && !hidden.isEmpty { _ = applyHidden([]) }
+        let staying = Self.keepsIconsHidden(quitReason: quitReason, opensAtLogin: SMAppService.mainApp.status == .enabled)
+        if staying { _ = applyHidden(selected, silent: true) }
+        else if hasAccess && !hidden.isEmpty { _ = applyHidden([]) }
         // If access is lost, retain the journal for the next launch without blocking logout.
         return .terminateNow
     }

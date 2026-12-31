@@ -28,15 +28,20 @@ extension IconDrawer {
     }
 
     func availableApps(_ list: AppList, running: Set<String>) -> [(id: String, name: String, icon: NSImage)] {
-        let ids = list.pickerIDs(selected: selected).subtracting(selected)
+        let ids = Set(list.indices.keys).subtracting(selected)
         return entries(list, ids: ids.intersection(running)) + entries(list, ids: ids.subtracting(running))
+    }
+
+    /// Apps outside the drawer that are off in macOS.
+    func switchedOff(_ list: AppList) -> Set<String> {
+        Set(list.indices.keys.filter { !selected.contains($0) && !list.visible($0) })
     }
 
     func saveSelection(_ ids: Set<String>, order: [String] = []) {
         guard hasLayoutAccess, layout.read() != nil else { return }
         guard let list = try? AppList(store.read()) else { recover(); return }
-        // Ignore a stale picker row if the app was switched off while editing.
-        let ids = ids.filter { hidden.contains($0) || list.visible($0) }
+        // Ignore a stale picker row if macOS dropped the app while editing.
+        let ids = ids.filter { hidden.contains($0) || list.indices[$0] != nil }
         guard applyHidden(ids.subtracting(reveals.map(\.id))) else { return }
         cancelReveals(except: ids)
         selected = ids
@@ -54,13 +59,13 @@ extension IconDrawer {
             return
         }
         guard let list = try? AppList(store.read()) else { pick(); return }
-        reconcileSelection(list)
-        pickerIDs = list.pickerIDs(selected: selected)
+        dropSwitchedOffReveals(list)
+        pickerIDs = Set(list.indices.keys)
         let current = drawerApps(list)
         let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).intersection(pickerIDs)
         let apps = current + availableApps(list, running: running)
         let content = NSHostingController(rootView: AppPicker(
-            apps: apps, order: current.map(\.id), running: running, active: activeReveals,
+            apps: apps, order: current.map(\.id), running: running, active: activeReveals, off: switchedOff(list),
             save: { self.saveSelection(Set($0), order: $0) },
             cancel: { self.picker.close() }
         ))

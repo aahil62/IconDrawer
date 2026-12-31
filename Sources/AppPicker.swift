@@ -5,6 +5,7 @@ struct AppPicker: View {
     @State var order: [String]
     var running: Set<String> = []
     var active: [String: Bool] = [:]
+    var off: Set<String> = []
     @State private var search = ""
     let save: ([String]) -> Void
     let cancel: () -> Void
@@ -20,10 +21,12 @@ struct AppPicker: View {
             }
             let matches = apps.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
             let checked = order.compactMap { id in matches.first { $0.id == id } }
-            let available = matches.filter { !order.contains($0.id) }
+            let outside = matches.filter { !order.contains($0.id) }
+            let groups = [("Allowed in Menu Bar", outside.filter { !off.contains($0.id) }),
+                          ("Off in macOS", outside.filter { off.contains($0.id) })]
             List {
                 if matches.isEmpty {
-                    Text(apps.isEmpty ? "No apps enabled" : "No matching apps").foregroundStyle(.secondary)
+                    Text(apps.isEmpty ? "No apps yet" : "No matching apps").foregroundStyle(.secondary)
                 }
                 if !checked.isEmpty {
                     Section("In Drawer") {
@@ -36,9 +39,9 @@ struct AppPicker: View {
                         .moveDisabled(!search.isEmpty)
                     }
                 }
-                if !available.isEmpty {
-                    Section("Allowed in Menu Bar") {
-                        ForEach(available, id: \.id) { app in
+                ForEach(groups.filter { !$0.1.isEmpty }, id: \.0) { title, apps in
+                    Section(title) {
+                        ForEach(apps, id: \.id) { app in
                             row(app, checked: false)
                         }
                     }
@@ -49,7 +52,7 @@ struct AppPicker: View {
                 order.removeAll { !ids.contains($0) }
             }
             .frame(height: CGFloat(max(1, min(apps.count, 10))) * 34 + 64)
-            Text("Missing an app? Turn it on in System Settings → Menu Bar → Menu Bar Controls.")
+            Text("Missing an app? Open it once so macOS can list its icon.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack {

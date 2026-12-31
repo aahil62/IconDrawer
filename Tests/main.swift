@@ -16,6 +16,7 @@ let store = Store(file: root.appendingPathComponent("apps.plist"))
 let layout = MenuLayout(file: root.appendingPathComponent("positions.plist"))
 let delegate = IconDrawer(prefs: prefs, store: store, layout: layout)
 delegate.selected = ["a", "b", "c"]
+let drawerKey = "status:org.icondrawer.IconDrawer::Drawer"
 let anchor = "status:org.example.stationary::Item-0"
 var rows: [Any] = ["a", "b", "c"].flatMap { id -> [Any] in
   [["bundle": ["_0": id]], ["isAllowed": true]]
@@ -33,9 +34,12 @@ try data(["TrailingItemPreferredPositions": [anchor: 440.0, "module:Clock": 0.0]
 @MainActor func show(_ id: String) {
   delegate.show(id, width: nil, edge: 440)
 }
+@MainActor func visible() throws -> Set<String> {
+  let state = try AppList(store.read())
+  return Set(state.indices.keys.filter { state.visible($0) })
+}
 @MainActor func verify(_ ids: Set<String>, line: Int = #line) throws {
-  let state = try AppList(delegate.store.read())
-  let visible = Set(state.indices.keys.filter { state.visible($0) })
+  let visible = try visible()
   precondition(visible == ids, "line \(line) expected \(ids), saw \(visible)")
   let positions = delegate.layout.read()!
   let offsets = ids.compactMap { positions["status:\($0)::Item-0"] }
@@ -47,10 +51,9 @@ try data(["TrailingItemPreferredPositions": [anchor: 440.0, "module:Clock": 0.0]
 // Each app belongs to one group, even while a managed app is revealed.
 @MainActor func verifyPicker(_ inside: Set<String>, _ outside: Set<String>) throws {
   let list = try AppList(store.read())
-  let eligible = list.pickerIDs(selected: delegate.selected)
   precondition(delegate.selected == inside)
-  precondition(eligible == inside.union(outside))
-  precondition(eligible.subtracting(delegate.selected) == outside)
+  precondition(Set(list.indices.keys) == inside.union(outside).union(["off"]))
+  precondition(Set(list.indices.keys.filter { list.visible($0) && !inside.contains($0) }) == outside)
 }
 @MainActor func offset(_ id: String) -> Double? { layout.read()?["status:\(id)::Item-0"] }
 // Hidden drawer apps with both files granted, as after a normal launch.
@@ -97,7 +100,7 @@ let groups: [(name: String, run: @MainActor () async throws -> Void)] = [
     let placements = options.item(withTitle: "Placement")!.submenu!
     precondition(placements.item(withTitle: "Left of IconDrawer")?.state == .on)
     let targets = ["module:WeatherMenu": 300.0, "module:Battery": 220.0, "module:UserSwitcher": 340.0,
-                   "module:Sound": 219.5, MenuLayout.drawerKey: 440.0]
+                   "module:Sound": 219.5, drawerKey: 440.0]
     let list = try AppList(store.read())
     let choices = delegate.placementMenu(targets, list: list)
     precondition(choices.item(withTitle: "Profile Switcher") != nil)
@@ -107,20 +110,20 @@ let groups: [(name: String, run: @MainActor () async throws -> Void)] = [
     let battery = choices.item(withTitle: "Battery")!.submenu!.item(withTitle: "Right")!
     delegate.setPlacement(battery)
     let saved = IconDrawer(prefs: prefs, store: store, layout: layout)
-    let right = saved.placement(targets, edge: 460)
+    let right = saved.placement(targets, edge: 460, list: list)
     precondition(right.offset == 220 && right.right)
     let result = MenuLayout.placing(["a", "b"], edge: right.offset!, right: right.right, in: targets)!
     let first = result["status:a::Item-0"]!
     let second = result["status:b::Item-0"]!
     precondition(220 > first && first > second && second > 219.5)
     precondition(targets.allSatisfy { result[$0.key] == $0.value })
-    let missing = saved.placement([MenuLayout.drawerKey: 440], edge: 460)
+    let missing = saved.placement([drawerKey: 440], edge: 460, list: list)
     precondition(missing.offset == 440 && !missing.right)
     delegate.setPlacement(choices.item(withTitle: "Weather")!.submenu!.item(withTitle: "Left")!)
-    let left = delegate.placement(targets, edge: 460)
+    let left = delegate.placement(targets, edge: 460, list: list)
     precondition(left.offset == 300 && !left.right)
     delegate.setPlacement(placements.items.first!)
-    precondition(delegate.placement(targets, edge: 460).offset == 440)
+    precondition(delegate.placement(targets, edge: 460, list: list).offset == 440)
     print("Left and right placement, tight spacing, persistence, fallback and default passed")
     precondition(options.item(withTitle: "Restore Icons and Reset Drawer…")?.action == #selector(IconDrawer.forgetAccess))
     delegate.dismissDrawerMenu()
@@ -184,40 +187,123 @@ let groups: [(name: String, run: @MainActor () async throws -> Void)] = [
   }),
   ("external", {
     launched()
-    // An external off removes a selection. Auto-hide must keep its own entries.
+    @MainActor func flip(_ id: String, _ visible: Bool) throws {
+      let before = try store.read()
+      var list = try AppList(before)
+      precondition(list.set([id], visible: visible) == [id])
+      try store.write(list.encoded(), replacing: before)
+    }
+    // macOS turns a revealed drawer app off. It stays in the drawer, hidden.
     show("a")
-    try verifyPicker(["a", "b", "c"], [])
-    let enabled = try store.read()
-    var external = try AppList(enabled)
-    precondition(external.set(["a"], visible: false) == ["a"])
-    let disabled = try external.encoded()
-    try store.write(disabled, replacing: enabled)
+    try verify(["a"])
+    try flip("a", false)
     try await Task.sleep(for: .seconds(3))
     try verify([])
-    try verifyPicker(["b", "c"], [])
-    precondition(prefs.stringArray(forKey: "order") == ["b", "c"])
-    precondition(IconDrawer(prefs: prefs, store: store, layout: layout).selected == ["b", "c"])
-    delegate.saveSelection(["a", "b", "c"], order: ["b", "a", "c"])
-    try verifyPicker(["b", "c"], [])
-    try store.write(enabled, replacing: disabled)
-    try verifyPicker(["b", "c"], ["a"])
-    delegate.saveSelection(["a", "b", "c"], order: ["b", "c", "a"])
-    try verify([])
-    precondition(delegate.selected == ["a", "b", "c"])
+    precondition(delegate.selected == ["a", "b", "c"] && delegate.hidden == ["a", "b", "c"])
+    precondition(prefs.stringArray(forKey: "order") == ["b", "a", "c"])
+    precondition(IconDrawer(prefs: prefs, store: store, layout: layout).selected == ["a", "b", "c"])
     show("a")
+    try verify(["a"])
+    // The same while paused, noticed by opening the drawer instead of the poll.
     let pinned = NSMenuItem()
     pinned.representedObject = "a"
     delegate.togglePause(pinned)
-    try store.write(disabled, replacing: store.read())
+    try flip("a", false)
     _ = delegate.dropdown()
-    try verifyPicker(["b", "c"], [])
-    try verify([])
-    try store.write(enabled, replacing: disabled)
-    try verifyPicker(["b", "c"], ["a"])
-    delegate.saveSelection(["a", "b", "c"], order: ["b", "c", "a"])
+    precondition(delegate.selected == ["a", "b", "c"])
     show("a")
     try verify(["a"])
-    print("Menu Bar Controls off, stale edits, re-enable, timed and paused removal passed")
+    // macOS turns a hidden drawer app on. The drawer hides it again.
+    try flip("b", true)
+    try await Task.sleep(for: .seconds(3))
+    try verify(["a"])
+    print("Drawer apps stay in the drawer when macOS switches them on or off")
+    // A hide that is missing from the recovery list is adopted, not dropped.
+    prefs.set(["b"], forKey: "restore")
+    let relaunched = IconDrawer(prefs: prefs, store: store, layout: layout)
+    relaunched.recover()
+    precondition(relaunched.selected == ["a", "b", "c"] && relaunched.hidden == ["a", "b", "c"])
+    precondition(relaunched.applyHidden([]))
+    try verify(["a", "b", "c"])
+    print("A drawer app that was already off is adopted and can be restored")
+  }),
+  ("off", {
+    // An app that is off in macOS can be picked, and is left alone otherwise.
+    launched()
+    delegate.saveSelection(["a", "b"], order: ["a", "b"])
+    precondition(try! AppList(store.read()).visible("off") == false)
+    delegate.saveSelection(["a", "b", "off"], order: ["a", "b", "off"])
+    precondition(delegate.selected == ["a", "b", "off"] && delegate.hidden == ["a", "b", "off"])
+    delegate.show("off", width: nil, edge: 440)
+    precondition(try! visible() == ["c", "off"])
+    delegate.saveSelection(["a", "b"], order: ["a", "b"])
+    precondition(try! visible() == ["c", "off"])
+    print("Apps that are off in macOS can be moved into the drawer")
+  }),
+  ("missing", {
+    // One installed app without an entry must not block the others.
+    launched()
+    delegate.selected = ["a", "b", "c", "com.apple.finder"]
+    precondition(delegate.applyHidden(["a", "c", "com.apple.finder"], silent: true))
+    precondition(try! visible() == ["b"])
+    precondition(delegate.applyHidden(["b", "com.apple.finder"], silent: true))
+    precondition(try! visible() == ["a", "c"])
+    print("An installed app without an entry does not block other icons")
+  }),
+  ("filing", {
+    // macOS files icons under the bundle that draws them, or the executable name when ad hoc signed.
+    @MainActor func row(_ id: String, _ location: Record) -> [Any] {
+      [["bundle": ["_0": id]], ["isAllowed": true, "menuItemLocations": [location]]]
+    }
+    func binary(_ path: String) -> Record { ["adhocBinary": ["_0": ["relative": path]]] }
+    let filed = row("docker", ["bundle": ["_0": "electron.docker"]])
+      + row("local", binary("file:///Applications/My%20App.app/Contents/MacOS/My%20App"))
+      + row("org.icondrawer.IconDrawer", binary("file:///Applications/IconDrawer.app/Contents/MacOS/IconDrawer"))
+      + row("plain", ["bundle": ["_0": "plain"]])
+    let list = try AppList(data(filed + rows))
+    precondition(list.owners("docker") == ["electron.docker"])
+    precondition(list.owners("local") == ["My App"])
+    precondition(list.owners("plain") == ["plain"] && list.owners("a") == ["a"])
+    let positions = ["status:org.icondrawer.IconDrawer::Drawer": 348.0, "status:IconDrawer::Drawer": 390.5,
+                     "status:electron.docker::Item-0": 200.0, "module:Clock": 0.0]
+    precondition(delegate.placement(positions, edge: 424, list: list).offset == 390.5)
+    // With no saved position for ID, use where it is drawn, not an unrelated entry.
+    precondition(delegate.placement(["status:org.icondrawer.IconDrawer::Drawer": 348], edge: 424, list: list).offset == 424)
+    let placed = MenuLayout.placing(["docker", "local"], edge: 390.5, owners: list.owners, in: positions)!
+    precondition(placed["status:electron.docker::Item-0"] == 391.5 && placed["status:My App::Item-0"] == 392.5)
+    precondition(placed["status:docker::Item-0"] == nil && placed["status:local::Item-0"] == nil)
+    print("Icons are placed under the name macOS files them")
+  }),
+  ("panels", {
+    launched()
+    delegate.changeDelay({ let item = NSMenuItem(); item.tag = 3; return item }())
+    // Window 1 is always there, like a notch widget. Window 2 is the icon's own panel.
+    @MainActor func windows(_ open: Set<Int>) { delegate.openPanels = { $0 == ["a"] ? open : [] } }
+    windows([1])
+    show("a")
+    try await Task.sleep(for: .seconds(1))
+    windows([1, 2])
+    try await Task.sleep(for: .seconds(5))
+    try verify(["a"])
+    // Reaching the limit does not hide it either.
+    show("b")
+    show("c")
+    try verify(["a", "b", "c"])
+    windows([1])
+    try await Task.sleep(for: .seconds(5.5))
+    try verify([])
+    precondition(delegate.hidden == ["a", "b", "c"])
+    print("An icon stays until its own panel closes, then hides")
+    let screens = [CGRect(x: 0, y: 0, width: 1280, height: 832), CGRect(x: 1280, y: -200, width: 1920, height: 1080)]
+    func panel(_ layer: Int, _ x: Double, _ y: Double, _ w: Double, _ h: Double) -> Bool {
+      Panels.isPanel(layer: layer, bounds: CGRect(x: x, y: y, width: w, height: h), screens: screens)
+    }
+    precondition(panel(25, 682, 26, 226, 186) && panel(101, 692, -45, 196, 208))
+    precondition(panel(25, 1500, -174, 300, 400))
+    precondition(!panel(26, 528, 0, 224, 28))
+    precondition(!panel(26, 0, 792, 40, 40) && !panel(1000, 580, 760, 120, 72))
+    precondition(!panel(1000, 0, 0, 1280, 832))
+    print("Menus and panels are told apart from widgets and overlays")
   }),
   ("slots", {
     launched()
@@ -304,6 +390,14 @@ let groups: [(name: String, run: @MainActor () async throws -> Void)] = [
     let restored = try AppList(delegate.store.read())
     precondition(NSArray(array: restored.rows).isEqual(to: rows))
     print("Previously hidden items and Apple controls preserved")
+    // Logging out is not quitting: with Open at Login on, icons stay in the drawer.
+    for reason in [kAELogOut, kAEReallyLogOut, kAERestart, kAEShutDown, kAEShowRestartDialog, kAEShowShutdownDialog] {
+      precondition(IconDrawer.keepsIconsHidden(quitReason: OSType(reason), opensAtLogin: true))
+      precondition(!IconDrawer.keepsIconsHidden(quitReason: OSType(reason), opensAtLogin: false))
+    }
+    precondition(!IconDrawer.keepsIconsHidden(quitReason: nil, opensAtLogin: true))
+    precondition(!IconDrawer.keepsIconsHidden(quitReason: OSType(kAEQuitAll), opensAtLogin: true))
+    print("Icons stay hidden through logout, restart and shutdown")
   }),
 ]
 if group == "--list" {

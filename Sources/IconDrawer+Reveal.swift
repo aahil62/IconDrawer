@@ -39,8 +39,11 @@ extension IconDrawer {
                 guard module != "Clock", !module.isEmpty else { continue }
                 targets.append((key, names[module] ?? module))
             } else if key.hasPrefix("status:"), let split = key.range(of: "::") {
-                let id = String(key[..<split.lowerBound].dropFirst(7))
-                guard id != Bundle.main.bundleIdentifier, !selected.contains(id),
+                let owner = String(key[..<split.lowerBound].dropFirst(7))
+                let id = list.app(filedUnder: owner)
+                // Skip leftover positions from a name macOS no longer uses for this app.
+                guard list.owners(id).contains(owner),
+                      id != Bundle.main.bundleIdentifier, !selected.contains(id),
                       list.indices[id] == nil || list.visible(id),
                       let name = running.first(where: { $0.bundleIdentifier == id })?.localizedName else { continue }
                 targets.append((key, name))
@@ -49,12 +52,14 @@ extension IconDrawer {
         return targets.sorted { positions[$0.key]! > positions[$1.key]! }
     }
 
-    func placement(_ positions: [String: Double], edge: Double?) -> (offset: Double?, right: Bool) {
+    func placement(_ positions: [String: Double], edge: Double?, list: AppList) -> (offset: Double?, right: Bool) {
         if let key = prefs.string(forKey: "placementKey"), let offset = positions[key],
-           let list = try? AppList(store.read()), placementTargets(positions, list: list).contains(where: { $0.key == key }) {
+           placementTargets(positions, list: list).contains(where: { $0.key == key }) {
             return (offset, prefs.bool(forKey: "placementRight"))
         }
-        return (positions[MenuLayout.drawerKey] ?? edge, false)
+        // macOS compares saved positions, so prefer ID's own over where it is drawn.
+        let saved = list.owners("org.icondrawer.IconDrawer").compactMap { positions["status:\($0)::Drawer"] }.first
+        return (saved ?? edge, false)
     }
 
     @objc func changeDelay(_ sender: NSMenuItem) {
@@ -107,7 +112,7 @@ extension IconDrawer {
             return
         }
         guard let list = try? AppList(store.read()) else { recover(); return }
-        reconcileSelection(list)
+        dropSwitchedOffReveals(list)
         guard selected.contains(id), list.indices[id] != nil else { return }
         if let index = reveals.firstIndex(where: { $0.id == id }) {
             guard reveals[index].expiry != nil else { return }
@@ -128,12 +133,14 @@ extension IconDrawer {
         }
         next.append(Reveal(id: id, slot: slot, deadline: .now))
         let ordered = next.sorted { $0.slot < $1.slot }.map(\.id)
-        let target = placement(positions, edge: edge)
+        let target = placement(positions, edge: edge, list: list)
         guard let anchor = target.offset else { alert("Couldn’t locate the ID icon on this display."); return }
-        do { try layout.place(ordered, edge: anchor, right: target.right, drawer: selected, original: positions) }
+        do { try layout.place(ordered, edge: anchor, right: target.right, drawer: selected,
+                              owners: list.owners, original: positions) }
         catch { alert("Couldn’t save icon positions. Please retry."); return }
         // Notch width is an estimate. Never discard an app on that basis.
-        let fits = MenuLayout.fits(target.right ? [] : ordered, width: width, edge: anchor, positions: positions)
+        let fits = MenuLayout.fits(target.right ? [] : ordered, width: width, edge: anchor, owners: list.owners,
+                                   positions: positions)
         item.button?.toolTip = fits ? "IconDrawer · Right-click to edit apps"
             : "Space is tight. Choose a placement closer to the clock."
         let visible = Set(ordered)

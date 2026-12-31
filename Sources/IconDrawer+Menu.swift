@@ -107,7 +107,7 @@ extension IconDrawer {
         } else if positions == nil {
             add("Choose Menu Bar Layout File…", #selector(pickLayout))
         } else if let list = try? AppList(store.read()), let positions {
-            reconcileSelection(list)
+            dropSwitchedOffReveals(list)
             placementOptions = placementMenu(positions, list: list)
             let apps = drawerApps(list)
             if !apps.isEmpty {
