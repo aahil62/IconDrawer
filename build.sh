@@ -17,9 +17,24 @@ done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/IconDrawer.icns"
 cp Info.plist "$app/Contents/"
 export MACOSX_DEPLOYMENT_TARGET=27.0
-xcrun swiftc -swift-version 6 $(ls Sources/*.swift | grep -v /main.swift) Tests/main.swift -o "$temporary/check"
-"$temporary/check"
-xcrun swiftc -swift-version 6 -O Sources/*.swift -o "$app/Contents/MacOS/IconDrawer"
+xcrun swiftc -swift-version 6 $(ls Sources/*.swift | grep -v /main.swift) Tests/main.swift -o "$temporary/check" &
+tests=$!
+xcrun swiftc -swift-version 6 -O Sources/*.swift -o "$app/Contents/MacOS/IconDrawer" &
+wait $! && wait $tests
+# The groups mostly wait on real timers, so run them together.
+groups=$("$temporary/check" --list)
+running=()
+for group in $groups; do
+  "$temporary/check" "$group" >"$temporary/$group.log" 2>&1 &
+  running+=("$group:$!")
+done
+failed=0
+for entry in "${running[@]}"; do
+  if wait "${entry#*:}"; then result=passed; else result=FAILED; failed=1; fi
+  echo "${entry%%:*}: $result"
+  sed 's/^/  /' "$temporary/${entry%%:*}.log"
+done
+[[ $failed == 0 ]]
 codesign --force --options runtime --sign - "$app"
 codesign --verify --strict "$app"
 ditto --norsrc --noextattr "$app" "$destination/IconDrawer.app"

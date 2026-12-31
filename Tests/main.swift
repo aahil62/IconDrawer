@@ -4,6 +4,10 @@ setbuf(stdout, nil)
 
 let app = NSApplication.shared
 
+// Each group runs in its own process with its own files, so build.sh can run them
+// all at once. Usage: check <group>, or check --list
+let group = CommandLine.arguments.dropFirst().first ?? "--list"
+
 let suite = "IconDrawer.tests." + UUID().uuidString
 let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(suite)
 let prefs = UserDefaults(suiteName: suite)!
@@ -40,12 +44,24 @@ try data(["TrailingItemPreferredPositions": [anchor: 440.0, "module:Clock": 0.0]
   }
   precondition(positions[anchor] == 440 && positions["module:Clock"] == 0)
 }
-Task { @MainActor in
-  do {
-    defer {
-      prefs.removePersistentDomain(forName: suite)
-      try? FileManager.default.removeItem(at: root)
-    }
+// Each app belongs to one group, even while a managed app is revealed.
+@MainActor func verifyPicker(_ inside: Set<String>, _ outside: Set<String>) throws {
+  let list = try AppList(store.read())
+  let eligible = list.pickerIDs(selected: delegate.selected)
+  precondition(delegate.selected == inside)
+  precondition(eligible == inside.union(outside))
+  precondition(eligible.subtracting(delegate.selected) == outside)
+}
+@MainActor func offset(_ id: String) -> Double? { layout.read()?["status:\(id)::Item-0"] }
+// Hidden drawer apps with both files granted, as after a normal launch.
+@MainActor func launched() {
+  prefs.set(Data([1]), forKey: "bookmark")
+  prefs.set(Data([1]), forKey: "layoutBookmark")
+  delegate.saveSelection(["a", "b", "c"], order: ["b", "a", "c"])
+  delegate.start()
+}
+let groups: [(name: String, run: @MainActor () async throws -> Void)] = [
+  ("setup", {
     let fresh = IconDrawer(prefs: prefs, store: store, layout: layout)
     precondition(!fresh.hasAccess && !fresh.hasLayoutAccess)
     precondition(fresh.dropdown().item(withTitle: "Set Up IconDrawer…") != nil)
@@ -64,6 +80,10 @@ Task { @MainActor in
     precondition(noAnchor == ["status:a::Item-0": 263])
     precondition(MenuLayout.placing(["a"], edge: .nan, in: [:]) == nil)
     print("Fresh preferences and required layout access passed")
+  }),
+  ("menus", {
+    prefs.set(Data([1]), forKey: "bookmark")
+    prefs.set(Data([1]), forKey: "layoutBookmark")
     let menu = delegate.dropdown()
     let manage = menu.item(withTitle: "Manage Apps…")!
     precondition(manage.image != nil && manage.preferredImageVisibility == .visible)
@@ -106,6 +126,10 @@ Task { @MainActor in
     delegate.dismissDrawerMenu()
     print("Menu controls and template icon passed")
     print("Drawer menu dismiss without an open menu passed")
+  }),
+  ("recovery", {
+    prefs.set(Data([1]), forKey: "bookmark")
+    prefs.set(Data([1]), forKey: "layoutBookmark")
     let broken = try data(["unknown"])
     do {
       _ = try AppList(broken)
@@ -145,14 +169,9 @@ Task { @MainActor in
     precondition(delegate.applyHidden(delegate.selected))
     try verify([])
     print("Validation, concurrent change, selection, relaunch and recovery passed")
-    // Each app belongs to one group, even while a managed app is revealed.
-    @MainActor func verifyPicker(_ inside: Set<String>, _ outside: Set<String>) throws {
-      let list = try AppList(store.read())
-      let eligible = list.pickerIDs(selected: delegate.selected)
-      precondition(delegate.selected == inside)
-      precondition(eligible == inside.union(outside))
-      precondition(eligible.subtracting(delegate.selected) == outside)
-    }
+  }),
+  ("picker", {
+    launched()
     try verifyPicker(["a", "b", "c"], [])
     delegate.saveSelection(["b", "c"], order: ["b", "c"])
     let unchecked = try AppList(store.read())
@@ -162,6 +181,9 @@ Task { @MainActor in
     try verify([])
     try verifyPicker(["a", "b", "c"], [])
     print("Checking and unchecking move apps between drawer and menu bar")
+  }),
+  ("external", {
+    launched()
     // An external off removes a selection. Auto-hide must keep its own entries.
     show("a")
     try verifyPicker(["a", "b", "c"], [])
@@ -196,7 +218,11 @@ Task { @MainActor in
     show("a")
     try verify(["a"])
     print("Menu Bar Controls off, stale edits, re-enable, timed and paused removal passed")
-    @MainActor func offset(_ id: String) -> Double? { layout.read()?["status:\(id)::Item-0"] }
+  }),
+  ("slots", {
+    launched()
+    show("a")
+    try verify(["a"])
     precondition(offset("a") == 441)
     show("b")
     try verify(["a", "b"])
@@ -216,6 +242,9 @@ Task { @MainActor in
     try verify([])
     try verifyPicker(["a", "b", "c"], [])
     print("Slot limit, replacement, separate positions, renewal and staggered 10s expiry passed")
+  }),
+  ("pause", {
+    launched()
     delegate.show("a", width: 530, edge: 440)
     delegate.show("b", width: 530, edge: 440)
     try verify(["a", "b"])
@@ -239,10 +268,17 @@ Task { @MainActor in
     try await Task.sleep(for: .seconds(4))
     try verify(["c"])
     print("Notch capacity, paused slot protection and remaining time passed")
+  }),
+  ("limits", {
+    launched()
+    let options = delegate.dropdown().item(withTitle: "IconDrawer")!.submenu!
     let delays = options.item(withTitle: "Auto-Hide After")!.submenu!
     let limits = options.item(withTitle: "Visible Apps")!.submenu!
     precondition(delays.item(withTag: 10)?.state == .on && limits.item(withTag: 2)?.state == .on)
     delegate.changeLimit(limits.item(withTag: 3)!)
+    let pause = NSMenuItem()
+    pause.representedObject = "a"
+    show("c")
     show("a")
     show("b")
     try verify(["a", "b", "c"])
@@ -259,14 +295,31 @@ Task { @MainActor in
     try await Task.sleep(for: .seconds(4.5))
     try verify([])
     print("Saved settings, three distinct positions, reducing to one, pause protection and 3s expiry passed")
+  }),
+  ("quit", {
+    launched()
+    show("b")
+    try verify(["b"])
     precondition(delegate.applicationShouldTerminate(app) == .terminateNow)
     let restored = try AppList(delegate.store.read())
     precondition(NSArray(array: restored.rows).isEqual(to: rows))
     print("Previously hidden items and Apple controls preserved")
-  } catch {
-    print(error)
-    exit(1)
-  }
+  }),
+]
+if group == "--list" {
+  try? FileManager.default.removeItem(at: root)
+  print(groups.map(\.name).joined(separator: "\n"))
   exit(0)
+}
+guard let test = groups.first(where: { $0.name == group }) else { fatalError("No test group \(group)") }
+Task { @MainActor in
+  var status: Int32 = 0
+  do { try await test.run() } catch {
+    print(error)
+    status = 1
+  }
+  prefs.removePersistentDomain(forName: suite)
+  try? FileManager.default.removeItem(at: root)
+  exit(status)
 }
 app.run()
