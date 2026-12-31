@@ -17,9 +17,9 @@ done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/IconDrawer.icns"
 cp Info.plist "$app/Contents/"
 export MACOSX_DEPLOYMENT_TARGET=27.0
-xcrun swiftc -swift-version 6 IconDrawer.swift Tests/main.swift -o "$temporary/check"
+xcrun swiftc -swift-version 6 $(ls Sources/*.swift | grep -v /main.swift) Tests/main.swift -o "$temporary/check"
 "$temporary/check"
-xcrun swiftc -swift-version 6 -O IconDrawer.swift main.swift -o "$app/Contents/MacOS/IconDrawer"
+xcrun swiftc -swift-version 6 -O Sources/*.swift -o "$app/Contents/MacOS/IconDrawer"
 codesign --force --options runtime --sign - "$app"
 codesign --verify --strict "$app"
 ditto --norsrc --noextattr "$app" "$destination/IconDrawer.app"

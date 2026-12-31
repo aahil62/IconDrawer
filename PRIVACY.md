@@ -11,7 +11,7 @@ IconDrawer runs locally. Its runtime code contains no analytics, ads, accounts, 
 | Manage Apps | Uses macOS workspace information to find names, icons, installed paths and running apps. |
 | Open at Login | Optional. Registers the app with macOS through Service Management. |
 
-Both files contain other settings. Choosing a file grants access at the file level. The app is not sandboxed, so these choices are not a system-enforced limit on everything the process could read. Inspect [the preference code](IconDrawer.swift) and [file paths](main.swift).
+Both files contain other settings. Choosing a file grants access at the file level. The app is not sandboxed, so these choices are not a system-enforced limit on everything the process could read. Inspect [the preference code](Sources) and [file paths](Sources/main.swift).
 
 ## What stays on your Mac
 
